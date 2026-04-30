@@ -1,0 +1,47 @@
+package config
+
+import (
+	"fmt"
+
+	"github.com/NimoTech/NimoOS-KVM/common"
+	"github.com/NimoTech/NimoOS-Common/utils/constants"
+	"github.com/spf13/viper"
+)
+
+func Init() {
+	viper.SetConfigName("nimoos-kvm.conf")
+	viper.SetConfigType("ini")
+	viper.AddConfigPath(constants.DefaultConfigPath)
+	viper.AddConfigPath(".")
+
+	viper.SetDefault("kvm.port", 8080)
+	viper.SetDefault("kvm.libvirt_uri", "qemu:///system")
+	viper.SetDefault("kvm.storage_path", common.DefaultStoragePath)
+	viper.SetDefault("kvm.network_bridge", common.DefaultNetworkBridge)
+	viper.SetDefault("kvm.default_vcpu", common.DefaultVCPU)
+	viper.SetDefault("kvm.default_memory", common.DefaultMemory)
+	viper.SetDefault("kvm.default_disk_size", common.DefaultDiskSize)
+
+	viper.SetDefault("log.LogPath", constants.DefaultLogPath)
+	viper.SetDefault("log.LogSaveName", "kvm")
+	viper.SetDefault("log.LogFileExt", "log")
+
+	if err := viper.ReadInConfig(); err != nil {
+		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+			fmt.Printf("failed to read config: %v\n", err)
+		}
+	}
+
+	RuntimePath = constants.DefaultRuntimePath
+	KVMPort = viper.GetInt("kvm.port")
+	LibvirtURI = viper.GetString("kvm.libvirt_uri")
+	StoragePath = viper.GetString("kvm.storage_path")
+	NetworkBridge = viper.GetString("kvm.network_bridge")
+	DefaultVCPU = viper.GetInt("kvm.default_vcpu")
+	DefaultMemory = viper.GetInt("kvm.default_memory")
+	DefaultDiskSize = viper.GetInt("kvm.default_disk_size")
+
+	AppLogSettings.LogPath = viper.GetString("log.LogPath")
+	AppLogSettings.LogSaveName = viper.GetString("log.LogSaveName")
+	AppLogSettings.LogFileExt = viper.GetString("log.LogFileExt")
+}

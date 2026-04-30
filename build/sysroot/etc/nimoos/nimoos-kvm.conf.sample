@@ -1,0 +1,16 @@
+[common]
+RuntimePath=/var/run/nimoos
+
+[app]
+LogPath=/var/log/nimoos
+LogSaveName=nimoos-kvm
+LogFileExt=log
+
+[server]
+KVMPort=0
+LibvirtURI=qemu:///system
+StoragePath=/DATA/KVM
+NetworkBridge=virbr0
+DefaultVCPU=2
+DefaultMemory=2048
+DefaultDiskSize=32

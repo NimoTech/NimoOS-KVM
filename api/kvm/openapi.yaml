@@ -1,0 +1,403 @@
+openapi: 3.0.3
+info:
+  title: NimoOS KVM API
+  version: v2
+  description: KVM虚拟机管理API
+
+servers:
+  - url: /v2/kvm
+
+tags:
+  - name: VM Management
+    description: Virtual Machine management operations
+  - name: ISO Management
+    description: ISO image management operations
+  - name: Settings
+    description: KVM settings management
+
+components:
+  schemas:
+    VM:
+      type: object
+      properties:
+        id:
+          type: string
+          description: VM unique ID
+        name:
+          type: string
+          description: VM name
+        uuid:
+          type: string
+          description: libvirt UUID
+        state:
+          type: string
+          enum: [running, stopped, paused, error]
+          description: VM state
+        vcpu:
+          type: integer
+          description: Number of vCPUs
+        memory:
+          type: integer
+          description: Memory size in MB
+        disk:
+          type: integer
+          description: Disk size in GB
+        diskPath:
+          type: string
+          description: Disk file path
+        isoId:
+          type: string
+          description: ISO image ID
+        os:
+          type: string
+          description: OS type
+        network:
+          type: string
+          description: Network bridge name
+        autostart:
+          type: boolean
+          description: Auto-start on boot
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ISO:
+      type: object
+      properties:
+        id:
+          type: string
+          description: ISO unique ID
+        name:
+          type: string
+          description: OS name
+        version:
+          type: string
+          description: OS version
+        category:
+          type: string
+          enum: [linux, windows, bsd]
+        size:
+          type: string
+          description: File size
+        path:
+          type: string
+          description: File path
+        status:
+          type: string
+          enum: [available, downloading, downloaded, failed]
+        progress:
+          type: integer
+          description: Download progress (0-100)
+
+    Settings:
+      type: object
+      properties:
+        storagePath:
+          type: string
+          description: Storage path for VM files
+        networkBridge:
+          type: string
+          description: Default network bridge
+        defaultVcpu:
+          type: integer
+          description: Default vCPU count
+        defaultMemory:
+          type: integer
+          description: Default memory in MB
+        autostart:
+          type: boolean
+          description: Auto-start VMs on boot
+        enableVNC:
+          type: boolean
+          description: Enable VNC console
+
+    CreateVMRequest:
+      type: object
+      required: [name, vcpu, memory, disk, iso]
+      properties:
+        name:
+          type: string
+          description: VM name
+        vcpu:
+          type: integer
+          minimum: 1
+          maximum: 32
+        memory:
+          type: integer
+          minimum: 256
+        disk:
+          type: integer
+          minimum: 8
+        iso:
+          type: string
+          description: ISO image ID
+
+    SaveSettingsRequest:
+      type: object
+      properties:
+        storagePath:
+          type: string
+        networkBridge:
+          type: string
+        defaultVcpu:
+          type: integer
+        defaultMemory:
+          type: integer
+        autostart:
+          type: boolean
+        enableVNC:
+          type: boolean
+
+    ResponseOK:
+      type: object
+      properties:
+        success:
+          type: integer
+          example: 200
+
+    ErrorResponse:
+      type: object
+      properties:
+        message:
+          type: string
+
+paths:
+  /vms:
+    get:
+      summary: Get VM list
+      tags: [VM Management]
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/VM"
+                  total:
+                    type: integer
+    post:
+      summary: Create new VM
+      tags: [VM Management]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVMRequest"
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/VM"
+                  success:
+                    type: integer
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /vms/{id}:
+    get:
+      summary: Get VM by ID
+      tags: [VM Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/VM"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Delete VM
+      tags: [VM Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseOK"
+        "500":
+          description: Internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /vms/{id}/start:
+    post:
+      summary: Start VM
+      tags: [VM Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseOK"
+
+  /vms/{id}/stop:
+    post:
+      summary: Stop VM
+      tags: [VM Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseOK"
+
+  /vms/{id}/restart:
+    post:
+      summary: Restart VM
+      tags: [VM Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseOK"
+
+  /isos:
+    get:
+      summary: Get ISO list
+      tags: [ISO Management]
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ISO"
+
+  /isos/download:
+    post:
+      summary: Download ISO
+      tags: [ISO Management]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                  description: ISO ID
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseOK"
+
+  /isos/{id}:
+    delete:
+      summary: Delete ISO
+      tags: [ISO Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseOK"
+
+  /settings:
+    get:
+      summary: Get KVM settings
+      tags: [Settings]
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Settings"
+    post:
+      summary: Save KVM settings
+      tags: [Settings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaveSettingsRequest"
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseOK"

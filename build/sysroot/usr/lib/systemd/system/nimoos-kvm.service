@@ -1,0 +1,13 @@
+[Unit]
+After=network.target
+Description=NimoOS KVM Service
+
+[Service]
+ExecStartPre=/usr/bin/nimoos-kvm -v
+ExecStart=/usr/bin/nimoos-kvm
+PIDFile=/var/run/nimoos/kvm.pid
+Restart=always
+Type=notify
+
+[Install]
+WantedBy=multi-user.target
