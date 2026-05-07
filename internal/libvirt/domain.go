@@ -147,7 +147,84 @@ func GetDomainState(domain *libvirt.Domain) (string, error) {
 	}
 }
 
+func CreateSnapshot(domain *libvirt.Domain, name, description string) error {
+	snapshotXML := fmt.Sprintf(`<domainsnapshot>
+  <name>%s</name>
+  <description>%s</description>
+</domainsnapshot>`, name, description)
+
+	_, err := domain.CreateSnapshotXML(snapshotXML, 0)
+	if err != nil {
+		return fmt.Errorf("failed to create snapshot: %w", err)
+	}
+	return nil
+}
+
+func DeleteSnapshot(domain *libvirt.Domain, snapshotName string) error {
+	snapshots, err := domain.ListAllSnapshots(0)
+	if err != nil {
+		return fmt.Errorf("failed to list snapshots: %w", err)
+	}
+	for i := range snapshots {
+		name, err := snapshots[i].GetName()
+		if err != nil {
+			continue
+		}
+		if name == snapshotName {
+			return snapshots[i].Delete(0)
+		}
+	}
+	return fmt.Errorf("snapshot %s not found", snapshotName)
+}
+
+func RevertToSnapshot(domain *libvirt.Domain, snapshotName string) error {
+	snapshots, err := domain.ListAllSnapshots(0)
+	if err != nil {
+		return fmt.Errorf("failed to list snapshots: %w", err)
+	}
+	for i := range snapshots {
+		name, err := snapshots[i].GetName()
+		if err != nil {
+			continue
+		}
+		if name == snapshotName {
+			return snapshots[i].RevertToSnapshot(0)
+		}
+	}
+	return fmt.Errorf("snapshot %s not found", snapshotName)
+}
+
+func ListSnapshots(domain *libvirt.Domain) ([]libvirt.DomainSnapshot, error) {
+	snapshots, err := domain.ListAllSnapshots(0)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list snapshots: %w", err)
+	}
+	return snapshots, nil
+}
+
 func generateDomainXML(vm *model.VM) string {
+	osConfig := model.GetOSConfig(vm.ISOID)
+
+	diskDriverType := osConfig.DiskType
+	if diskDriverType == "" {
+		diskDriverType = "qcow2"
+	}
+
+	nicModel := osConfig.NICModel
+	if nicModel == "" {
+		nicModel = "virtio"
+	}
+
+	machineType := osConfig.MachineType
+	if machineType == "" {
+		machineType = "pc-q35-7.2"
+	}
+
+	bootDev := osConfig.BootDev
+	if bootDev == "" {
+		bootDev = "cdrom"
+	}
+
 	return fmt.Sprintf(`
 <domain type='kvm'>
   <name>%s</name>
@@ -156,24 +233,24 @@ func generateDomainXML(vm *model.VM) string {
   <currentMemory unit='MiB'>%d</currentMemory>
   <vcpu placement='static'>%d</vcpu>
   <os>
-    <type arch='x86_64' machine='pc-q35-7.2'>hvm</type>
-    <boot dev='cdrom'/>
+    <type arch='x86_64' machine='%s'>hvm</type>
+    <boot dev='%s'/>
   </os>
   <devices>
     <disk type='file' device='disk'>
-      <driver name='qemu' type='qcow2'/>
+      <driver name='qemu' type='%s'/>
       <source file='%s'/>
       <target dev='vda' bus='virtio'/>
     </disk>
     <disk type='file' device='cdrom'>
       <driver name='qemu' type='raw'/>
       <source file='%s'/>
-      <target dev='hda' bus='ide'/>
+      <target dev='hda' bus='sata'/>
       <readonly/>
     </disk>
     <interface type='bridge'>
       <source bridge='%s'/>
-      <model type='virtio'/>
+      <model type='%s'/>
     </interface>
     <graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0'>
       <listen type='address' address='0.0.0.0'/>
@@ -187,8 +264,30 @@ func generateDomainXML(vm *model.VM) string {
 		vm.Memory,
 		vm.Memory,
 		vm.VCPU,
+		machineType,
+		bootDev,
+		diskDriverType,
 		vm.DiskPath,
 		fmt.Sprintf("%s/isos/%s.iso", config.StoragePath, vm.ISOID),
 		vm.Network,
+		nicModel,
 	)
+}
+
+func DomainExists(name string) (bool, error) {
+	conn, err := GetConnection()
+	if err != nil {
+		return false, err
+	}
+
+	dom, err := conn.LookupDomainByName(name)
+	if err != nil {
+		if _, ok := err.(libvirt.Error); ok {
+			return false, nil
+		}
+		return false, err
+	}
+
+	dom.Free()
+	return true, nil
 }

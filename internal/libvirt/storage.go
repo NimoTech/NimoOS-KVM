@@ -3,6 +3,7 @@ package libvirt
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/NimoTech/NimoOS-KVM/config"
@@ -15,9 +16,13 @@ func CreateDisk(path string, sizeGB int) error {
 	}
 
 	cmd := fmt.Sprintf("qemu-img create -f qcow2 %s %dG", path, sizeGB)
-	_, err := runCommand(cmd)
+	output, err := RunCommand(cmd)
 	if err != nil {
-		return fmt.Errorf("failed to create disk: %w", err)
+		return fmt.Errorf("failed to create disk: %w, output: %s", err, output)
+	}
+
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return fmt.Errorf("disk file was not created: %s", path)
 	}
 
 	return nil
@@ -73,6 +78,10 @@ func CreateVMDirectory() error {
 	return os.MkdirAll(vmPath, 0755)
 }
 
-func runCommand(cmd string) (string, error) {
-	return "", nil
+func RunCommand(cmd string) (string, error) {
+	output, err := exec.Command("bash", "-c", cmd).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("command failed: %w, output: %s", err, string(output))
+	}
+	return string(output), nil
 }

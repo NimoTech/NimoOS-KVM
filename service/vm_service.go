@@ -2,28 +2,69 @@ package service
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
+	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"github.com/NimoTech/NimoOS-KVM/common"
 	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/internal/libvirt"
 	"github.com/NimoTech/NimoOS-KVM/model"
+	"github.com/NimoTech/NimoOS-KVM/storage"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 type VMService struct {
-	vms  map[string]*model.VM
-	mu   sync.Mutex
+	vms map[string]*model.VM
+	mu  sync.Mutex
 }
 
 func NewVMService() *VMService {
-	return &VMService{
+	service := &VMService{
 		vms: make(map[string]*model.VM),
+	}
+	service.loadVMs()
+	return service
+}
+
+func (s *VMService) loadVMs() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	vms, err := storage.LoadVMs()
+	if err != nil {
+		return
+	}
+	for _, vm := range vms {
+		vmCopy := vm
+		s.vms[vm.ID] = &vmCopy
 	}
 }
 
+func (s *VMService) AddVM(vm *model.VM) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.vms[vm.ID] = vm
+}
+
+func (s *VMService) saveVMs() error {
+	s.mu.Lock()
+	vms := make([]model.VM, 0)
+	for _, vm := range s.vms {
+		vms = append(vms, *vm)
+	}
+	s.mu.Unlock()
+	return storage.SaveVMs(vms)
+}
+
 func (s *VMService) ListVMs() ([]model.VM, error) {
+	if err := s.RefreshVMStates(); err != nil {
+		return nil, err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -48,22 +89,66 @@ func (s *VMService) GetVM(id string) (*model.VM, error) {
 }
 
 func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	logger.Info("CreateVM called", zap.String("name", vm.Name), zap.Int("vcpu", vm.VCPU), zap.Int("memory", vm.Memory), zap.Int("disk", vm.Disk), zap.String("iso", vm.ISOID))
+
+	if vm.Name == "" {
+		logger.Error("Validation failed", zap.String("field", "name"), zap.String("error", "empty"))
+		return nil, common.ErrInvalidVMName
+	}
+
+	if vm.VCPU < 1 || vm.VCPU > 32 {
+		logger.Error("Validation failed", zap.String("field", "vcpu"), zap.Int("value", vm.VCPU), zap.String("error", "out of range"))
+		return nil, common.ErrInvalidVCPU
+	}
+
+	if vm.Memory < 256 {
+		logger.Error("Validation failed", zap.String("field", "memory"), zap.Int("value", vm.Memory), zap.String("error", "too small"))
+		return nil, common.ErrInvalidMemory
+	}
+
+	if vm.Disk < 8 {
+		logger.Error("Validation failed", zap.String("field", "disk"), zap.Int("value", vm.Disk), zap.String("error", "too small"))
+		return nil, common.ErrInvalidDisk
+	}
+
+	if vm.ISOID == "" {
+		logger.Error("Validation failed", zap.String("field", "iso"), zap.String("error", "empty"))
+		return nil, fmt.Errorf("ISO ID cannot be empty")
+	}
 
 	osInfo := model.GetOSByID(vm.ISOID)
 	if osInfo == nil {
-		return nil, fmt.Errorf("invalid ISO")
+		logger.Error("Validation failed", zap.String("field", "iso"), zap.String("value", vm.ISOID), zap.String("error", "invalid"))
+		return nil, common.ErrInvalidISO
+	}
+
+	isoPath := filepath.Join(config.StoragePath, "isos", vm.ISOID+".iso")
+	if _, err := os.Stat(isoPath); os.IsNotExist(err) {
+		logger.Error("ISO file not found", zap.String("path", isoPath))
+		return nil, common.NewVMError("ISO_FILE_NOT_FOUND", fmt.Sprintf("ISO file not found: %s", isoPath), err)
+	}
+
+	exists, err := libvirt.DomainExists(vm.Name)
+	if err != nil {
+		logger.Error("Failed to check domain existence", zap.String("name", vm.Name), zap.Error(err))
+		return nil, common.NewVMError("DOMAIN_CHECK_FAILED", "failed to check domain existence", err)
+	}
+	if exists {
+		logger.Error("VM name already exists", zap.String("name", vm.Name))
+		return nil, common.NewVMError("VM_NAME_EXISTS", fmt.Sprintf("VM with name '%s' already exists", vm.Name), nil)
 	}
 
 	vmID := uuid.New().String()
 	vmUUID := uuid.New().String()
 
 	diskPath := filepath.Join(config.StoragePath, "vms", vmID, "disk.qcow2")
+	logger.Info("Creating disk", zap.String("path", diskPath), zap.Int("sizeGB", vm.Disk))
 
 	if err := libvirt.CreateDisk(diskPath, vm.Disk); err != nil {
-		return nil, err
+		logger.Error("Failed to create disk", zap.String("path", diskPath), zap.Error(err))
+		return nil, common.NewVMError("DISK_CREATION_FAILED", "failed to create disk", err)
 	}
+	logger.Info("Disk created successfully", zap.String("path", diskPath))
 
 	newVM := model.NewVM(vm.Name, vm.VCPU, vm.Memory, vm.Disk, vm.ISOID, osInfo.Name)
 	newVM.ID = vmID
@@ -71,15 +156,28 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 	newVM.DiskPath = diskPath
 	newVM.Network = config.NetworkBridge
 
+	logger.Info("Creating domain", zap.String("name", newVM.Name), zap.String("uuid", newVM.UUID))
+
 	if err := libvirt.CreateDomain(newVM); err != nil {
-		libvirt.DeleteDisk(diskPath)
-		return nil, err
+		logger.Error("Failed to create domain", zap.String("name", newVM.Name), zap.Error(err))
+		if cleanupErr := libvirt.DeleteDisk(diskPath); cleanupErr != nil {
+			logger.Error("Failed to cleanup disk after domain creation failed", zap.String("path", diskPath), zap.Error(cleanupErr))
+		}
+		return nil, common.NewVMError("DOMAIN_CREATION_FAILED", "failed to create domain", err)
+	}
+	logger.Info("Domain created successfully", zap.String("name", newVM.Name), zap.String("uuid", newVM.UUID))
+
+	s.AddVM(newVM)
+	logger.Info("VM added to cache successfully", zap.String("vmID", vmID))
+	if err := s.saveVMs(); err != nil {
+		logger.Error("Failed to save VM state", zap.String("vmID", vmID), zap.Error(err))
+		return nil, common.NewVMError("STATE_SAVE_FAILED", "failed to save VM state", err)
 	}
 
-	s.vms[vmID] = newVM
-
+	logger.Info("Publishing event", zap.String("vmID", vmID))
 	go PublishVMEvent(common.ServiceName+":vm_created", vmID, newVM.Name, newVM.State)
 
+	logger.Info("VM creation completed successfully", zap.String("vmID", vmID), zap.String("name", newVM.Name))
 	return newVM, nil
 }
 
@@ -101,24 +199,29 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 
 func (s *VMService) DeleteVM(id string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	vm, ok := s.vms[id]
 	if !ok {
-		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
-	s.mu.Unlock()
 
-	if err := libvirt.DeleteDomainByUUID(vm.UUID); err != nil {
+	vmUUID := vm.UUID
+	vmDiskPath := vm.DiskPath
+
+	if err := libvirt.DeleteDomainByUUID(vmUUID); err != nil {
 		return err
 	}
 
-	if err := libvirt.DeleteDisk(vm.DiskPath); err != nil {
+	if err := libvirt.DeleteDisk(vmDiskPath); err != nil {
 		return err
 	}
 
-	s.mu.Lock()
 	delete(s.vms, id)
-	s.mu.Unlock()
+
+	if err := s.saveVMs(); err != nil {
+		return err
+	}
 
 	go PublishVMEvent(common.ServiceName+":vm_deleted", id, "", "")
 
@@ -127,21 +230,19 @@ func (s *VMService) DeleteVM(id string) error {
 
 func (s *VMService) StartVM(id string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	vm, ok := s.vms[id]
 	if !ok {
-		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
-	s.mu.Unlock()
 
 	if err := libvirt.StartDomainByUUID(vm.UUID); err != nil {
 		return err
 	}
 
-	s.mu.Lock()
 	vm.State = "running"
 	name := vm.Name
-	s.mu.Unlock()
 
 	go PublishVMEvent(common.ServiceName+":vm_started", id, name, "")
 
@@ -150,21 +251,19 @@ func (s *VMService) StartVM(id string) error {
 
 func (s *VMService) StopVM(id string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	vm, ok := s.vms[id]
 	if !ok {
-		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
-	s.mu.Unlock()
 
 	if err := libvirt.StopDomainByUUID(vm.UUID); err != nil {
 		return err
 	}
 
-	s.mu.Lock()
 	vm.State = "stopped"
 	name := vm.Name
-	s.mu.Unlock()
 
 	go PublishVMEvent(common.ServiceName+":vm_stopped", id, name, "")
 
@@ -180,41 +279,35 @@ func (s *VMService) RestartVM(id string) error {
 
 func (s *VMService) PauseVM(id string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	vm, ok := s.vms[id]
 	if !ok {
-		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
-	s.mu.Unlock()
 
 	if err := libvirt.PauseDomainByUUID(vm.UUID); err != nil {
 		return err
 	}
 
-	s.mu.Lock()
 	vm.State = "paused"
-	s.mu.Unlock()
-
 	return nil
 }
 
 func (s *VMService) ResumeVM(id string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	vm, ok := s.vms[id]
 	if !ok {
-		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
-	s.mu.Unlock()
 
 	if err := libvirt.ResumeDomainByUUID(vm.UUID); err != nil {
 		return err
 	}
 
-	s.mu.Lock()
 	vm.State = "running"
-	s.mu.Unlock()
-
 	return nil
 }
 
@@ -233,6 +326,36 @@ func (s *VMService) RefreshVMStates() error {
 			if vm.UUID == uuidStr {
 				state, _ := libvirt.GetDomainState(dom)
 				vm.State = state
+			}
+		}
+	}
+
+	return nil
+}
+
+func (s *VMService) SyncVMStatesFromVirsh() error {
+	output, err := libvirt.RunCommand("virsh list --all")
+	if err != nil {
+		return fmt.Errorf("failed to run virsh list: %w", err)
+	}
+
+	lines := strings.Split(output, "\n")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, line := range lines[2:] {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+
+		name := fields[1]
+		state := fields[2]
+
+		for _, vm := range s.vms {
+			if vm.Name == name {
+				vm.State = state
+				break
 			}
 		}
 	}

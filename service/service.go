@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto/ecdsa"
+	"time"
 
 	"github.com/NimoTech/NimoOS-Common/external"
 	"github.com/NimoTech/NimoOS-KVM/codegen/message_bus"
@@ -26,13 +27,27 @@ func NewService() (Services, error) {
 		return nil, err
 	}
 
+	vmService := NewVMService()
+
+	// Disable VM state sync for now (requires libvirt)
+	// go startVMStateSync(vmService)
+
 	return &store{
-		vm:       NewVMService(),
+		vm:       vmService,
 		iso:      iso.NewISOManager(),
 		settings: NewSettingsService(),
 		snapshot: NewSnapshotService(),
 		gateway:  gatewayManagement,
 	}, nil
+}
+
+func startVMStateSync(vmService *VMService) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		_ = vmService.RefreshVMStates()
+	}
 }
 
 type store struct {

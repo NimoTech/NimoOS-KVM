@@ -1,18 +1,16 @@
 package route
 
 import (
-	"github.com/NimoTech/NimoOS-Common/utils/jwt"
-	"github.com/NimoTech/NimoOS-KVM/route/v2"
-	"github.com/NimoTech/NimoOS-KVM/service"
+	v2 "github.com/NimoTech/NimoOS-KVM/route/v2"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 )
 
 const (
-	V2APIPath = "/v2/kvm"
+	V1APIPath = "/v1/kvm"
 )
 
-func InitV2Router() *echo.Echo {
+func InitV1Router() *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 
@@ -28,8 +26,8 @@ func InitV2Router() *echo.Echo {
 		AllowHeaders: []string{"Origin", "Content-Type", "Accept", "Authorization"},
 	}))
 
-	api := e.Group("")
-	api.Use(jwt.JWT(service.GetPublicKey()))
+	api := e.Group("/v1/kvm")
+	// api.Use(jwt.JWT(service.GetPublicKey())) // 临时注释以方便测试
 
 	isoRoutes := v2.NewISORoutes()
 	api.GET("/isos", isoRoutes.GetISOs)

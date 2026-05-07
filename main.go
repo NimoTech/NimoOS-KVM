@@ -10,8 +10,10 @@ import (
 	"net"
 	stdhttp "net/http"
 	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/NimoTech/NimoOS-Common/external"
 	"github.com/NimoTech/NimoOS-Common/model"
 	"github.com/NimoTech/NimoOS-Common/utils/http"
 	"github.com/NimoTech/NimoOS-Common/utils/logger"
@@ -64,7 +66,7 @@ func main() {
 	}
 
 	apiPaths := []string{
-		route.V2APIPath,
+		route.V1APIPath,
 	}
 	for _, apiPath := range apiPaths {
 		err = service.MyService.Gateway().CreateRoute(&model.Route{
@@ -79,11 +81,11 @@ func main() {
 
 	go RegMsg()
 
-	v2Router := route.InitV2Router()
+	v1Router := route.InitV1Router()
 
 	mux := &http.HandlerMultiplexer{
 		HandlerMap: map[string]stdhttp.Handler{
-			"v2": v2Router,
+			"v1": v1Router,
 		},
 	}
 
@@ -94,6 +96,13 @@ func main() {
 	}
 
 	logger.Info("KVM service is listening...", zap.Any("address", listener.Addr().String()))
+
+	urlFilePath, err := writeAddressFile(config.RuntimePath, external.KVMServiceAddressFilename, "http://"+listener.Addr().String())
+	if err != nil {
+		logger.Error("Failed to write kvm-service.url", zap.Any("error", err))
+	} else {
+		logger.Info("KVM service url file created", zap.Any("filepath", urlFilePath))
+	}
 
 	server := &stdhttp.Server{
 		Handler:           mux,
@@ -137,4 +146,14 @@ func RegMsg() {
 			logger.Error("error when trying to register event types", zap.String("status", response.Status()), zap.String("eventType", eventType))
 		}
 	}
+}
+
+func writeAddressFile(runtimePath string, filename string, address string) (string, error) {
+	err := os.MkdirAll(runtimePath, 0o755)
+	if err != nil {
+		return "", err
+	}
+
+	filepath := filepath.Join(runtimePath, filename)
+	return filepath, os.WriteFile(filepath, []byte(address), 0o600)
 }

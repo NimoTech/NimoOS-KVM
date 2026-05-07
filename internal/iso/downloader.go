@@ -15,7 +15,7 @@ type Downloader struct {
 }
 
 var isoDownloadURLs = map[string]string{
-	"debian-12":       "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-12.5.0-amd64-netinst.iso",
+	"debian-12":       "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.4.0-amd64-netinst.iso",
 	"ubuntu-2404":     "https://releases.ubuntu.com/24.04/ubuntu-24.04.1-desktop-amd64.iso",
 	"centos-stream-9": "https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/iso/CentOS-Stream-9-latest-x86_64-dvd1.iso",
 	"alpine-319":      "https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/x86_64/alpine-standard-3.19.1-x86_64.iso",

@@ -1,11 +1,11 @@
 openapi: 3.0.3
 info:
   title: NimoOS KVM API
-  version: v2
+  version: v1
   description: KVM虚拟机管理API
 
 servers:
-  - url: /v2/kvm
+  - url: /v1/kvm
 
 tags:
   - name: VM Management
@@ -155,12 +155,17 @@ components:
       type: object
       properties:
         success:
-          type: integer
-          example: 200
+          type: boolean
+          example: true
+        data:
+          type: object
 
     ErrorResponse:
       type: object
       properties:
+        success:
+          type: boolean
+          example: false
         message:
           type: string
 

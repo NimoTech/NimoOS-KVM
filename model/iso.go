@@ -24,6 +24,100 @@ type ISOListResponse struct {
 	Data []ISO `json:"data"`
 }
 
+type OSConfig struct {
+	MachineType       string
+	DiskType         string
+	NICModel         string
+	BootDev          string
+	RecommendedVCPU  int
+	RecommendedMemory int
+	MinMemory        int
+	MinDisk          int
+}
+
+var OSConfigs = map[string]OSConfig{
+	"debian-12": {
+		MachineType:       "pc-q35-7.2",
+		DiskType:          "qcow2",
+		NICModel:          "virtio",
+		BootDev:           "cdrom",
+		RecommendedVCPU:   2,
+		RecommendedMemory: 2048,
+		MinMemory:         512,
+		MinDisk:           8,
+	},
+	"ubuntu-2404": {
+		MachineType:       "pc-q35-7.2",
+		DiskType:          "qcow2",
+		NICModel:          "virtio",
+		BootDev:           "hd",
+		RecommendedVCPU:   2,
+		RecommendedMemory: 4096,
+		MinMemory:         1024,
+		MinDisk:           10,
+	},
+	"win10": {
+		MachineType:       "pc-q35-7.2",
+		DiskType:          "qcow2",
+		NICModel:          "virtio-net",
+		BootDev:           "cdrom",
+		RecommendedVCPU:   2,
+		RecommendedMemory: 4096,
+		MinMemory:         2048,
+		MinDisk:           40,
+	},
+	"win11": {
+		MachineType:       "pc-q35-7.2",
+		DiskType:          "qcow2",
+		NICModel:          "virtio-net",
+		BootDev:           "cdrom",
+		RecommendedVCPU:   2,
+		RecommendedMemory: 4096,
+		MinMemory:         4096,
+		MinDisk:           60,
+	},
+	"centos-stream-9": {
+		MachineType:       "pc-q35-7.2",
+		DiskType:          "qcow2",
+		NICModel:          "virtio",
+		BootDev:           "hd",
+		RecommendedVCPU:   2,
+		RecommendedMemory: 2048,
+		MinMemory:         1024,
+		MinDisk:           10,
+	},
+	"alpine-319": {
+		MachineType:       "virt-7.2",
+		DiskType:          "qcow2",
+		NICModel:          "virtio",
+		BootDev:           "hd",
+		RecommendedVCPU:   1,
+		RecommendedMemory: 512,
+		MinMemory:         256,
+		MinDisk:           2,
+	},
+	"freebsd-14": {
+		MachineType:       "pc-q35-7.2",
+		DiskType:          "qcow2",
+		NICModel:          "virtio",
+		BootDev:           "hd",
+		RecommendedVCPU:   2,
+		RecommendedMemory: 2048,
+		MinMemory:         1024,
+		MinDisk:           10,
+	},
+	"arch": {
+		MachineType:       "pc-q35-7.2",
+		DiskType:          "qcow2",
+		NICModel:          "virtio",
+		BootDev:           "hd",
+		RecommendedVCPU:   2,
+		RecommendedMemory: 2048,
+		MinMemory:         512,
+		MinDisk:           10,
+	},
+}
+
 var OSList = []ISO{
 	{
 		ID:       "debian-12",
@@ -111,4 +205,12 @@ func GetOSByID(id string) *ISO {
 		}
 	}
 	return nil
+}
+
+func GetOSConfig(id string) *OSConfig {
+	if config, ok := OSConfigs[id]; ok {
+		return &config
+	}
+	defaultConfig := OSConfigs["debian-12"]
+	return &defaultConfig
 }

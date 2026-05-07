@@ -52,28 +52,28 @@ go build -o nimoos-kvm .
 
 | 方法 | 路径 | 描述 |
 |------|------|------|
-| GET | `/v2/kvm/vms` | 获取VM列表 |
-| POST | `/v2/kvm/vms` | 创建新VM |
-| GET | `/v2/kvm/vms/{id}` | 获取VM详情 |
-| DELETE | `/v2/kvm/vms/{id}` | 删除VM |
-| POST | `/v2/kvm/vms/{id}/start` | 启动VM |
-| POST | `/v2/kvm/vms/{id}/stop` | 停止VM |
-| POST | `/v2/kvm/vms/{id}/restart` | 重启VM |
+| GET | `/v1/kvm/vms` | 获取VM列表 |
+| POST | `/v1/kvm/vms` | 创建新VM |
+| GET | `/v1/kvm/vms/{id}` | 获取VM详情 |
+| DELETE | `/v1/kvm/vms/{id}` | 删除VM |
+| POST | `/v1/kvm/vms/{id}/start` | 启动VM |
+| POST | `/v1/kvm/vms/{id}/stop` | 停止VM |
+| POST | `/v1/kvm/vms/{id}/restart` | 重启VM |
 
 ### ISO管理
 
 | 方法 | 路径 | 描述 |
 |------|------|------|
-| GET | `/v2/kvm/isos` | 获取ISO列表 |
-| POST | `/v2/kvm/isos/download` | 下载ISO |
-| DELETE | `/v2/kvm/isos/{id}` | 删除ISO |
+| GET | `/v1/kvm/isos` | 获取ISO列表 |
+| POST | `/v1/kvm/isos/download` | 下载ISO |
+| DELETE | `/v1/kvm/isos/{id}` | 删除ISO |
 
 ### 设置管理
 
 | 方法 | 路径 | 描述 |
 |------|------|------|
-| GET | `/v2/kvm/settings` | 获取设置 |
-| POST | `/v2/kvm/settings` | 保存设置 |
+| GET | `/v1/kvm/settings` | 获取设置 |
+| POST | `/v1/kvm/settings` | 保存设置 |
 
 ## 配置文件
 

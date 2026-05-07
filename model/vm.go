@@ -15,7 +15,7 @@ type VM struct {
 	Memory     int       `json:"memory"`
 	Disk       int       `json:"disk"`
 	DiskPath   string    `json:"diskPath"`
-	ISOID      string    `json:"isoId"`
+	ISOID      string    `json:"iso"`
 	OSType     string    `json:"os"`
 	Network    string    `json:"network"`
 	Autostart  bool      `json:"autostart"`

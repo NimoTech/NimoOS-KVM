@@ -1,6 +1,7 @@
 package iso
 
 import (
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -9,8 +10,9 @@ import (
 )
 
 var (
-	downloadingISOs = make(map[string]bool)
-	mu              sync.Mutex
+	downloadingISOs  = make(map[string]bool)
+	downloadProgress = make(map[string]int)
+	mu               sync.Mutex
 )
 
 type ISOManager struct {
@@ -57,6 +59,7 @@ func (m *ISOManager) DownloadISO(isoID string, progressCallback func(int)) error
 		return nil
 	}
 	downloadingISOs[isoID] = true
+	downloadProgress[isoID] = 0
 	mu.Unlock()
 
 	defer func() {
@@ -65,7 +68,16 @@ func (m *ISOManager) DownloadISO(isoID string, progressCallback func(int)) error
 		mu.Unlock()
 	}()
 
-	m.downloader.ProgressCallback = progressCallback
+	internalCallback := func(progress int) {
+		mu.Lock()
+		downloadProgress[isoID] = progress
+		mu.Unlock()
+		if progressCallback != nil {
+			progressCallback(progress)
+		}
+	}
+
+	m.downloader.ProgressCallback = internalCallback
 	return m.downloader.DownloadISO(isoID)
 }
 
@@ -75,7 +87,47 @@ func (m *ISOManager) IsDownloading(isoID string) bool {
 	return downloadingISOs[isoID]
 }
 
+func (m *ISOManager) GetDownloadProgress(isoID string) int {
+	mu.Lock()
+	defer mu.Unlock()
+	return downloadProgress[isoID]
+}
+
+func (m *ISOManager) GetISO(id string) *model.ISO {
+	for _, os := range model.OSList {
+		if os.ID == id {
+			iso := &model.ISO{
+				ID:       os.ID,
+				Name:     os.Name,
+				Version:  os.Version,
+				Category: os.Category,
+				Size:     os.Size,
+			}
+
+			if ISOExists(os.ID) {
+				iso.Status = "downloaded"
+				iso.Path = GetISOPath(os.ID)
+			} else if m.IsDownloading(os.ID) {
+				iso.Status = "downloading"
+				iso.Progress = m.GetDownloadProgress(os.ID)
+			} else {
+				iso.Status = "available"
+			}
+
+			return iso
+		}
+	}
+	return nil
+}
+
 func (m *ISOManager) DeleteISO(isoID string) error {
+	isoPath := m.GetISOPath(isoID)
+	if err := os.Remove(isoPath); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
 	return nil
 }
 
