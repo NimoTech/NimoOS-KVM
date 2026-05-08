@@ -50,6 +50,7 @@ func InitV1Router() *echo.Echo {
 	api.POST("/vms/:id/resume", vmRoutes.ResumeVM)
 	api.GET("/vms/:id/vnc", vmRoutes.GetVNC)
 	api.POST("/vms/:id/boot", vmRoutes.SetBootOrder)
+	api.POST("/vms/:id/autostart", vmRoutes.SetAutostart)
 
 	snapshotRoutes := v2.NewSnapshotRoutes()
 	api.GET("/vms/:vm_id/snapshots", snapshotRoutes.GetSnapshots)

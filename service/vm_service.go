@@ -466,3 +466,27 @@ func (s *VMService) SetBootFromDisk(id string, bootFromDisk bool) error {
 
 	return libvirt.UpdateDomainBootOrder(vm.UUID, bootFromDisk)
 }
+
+func (s *VMService) SetAutostart(id string, autostart bool) error {
+	s.mu.Lock()
+	vm, ok := s.vms[id]
+	if !ok {
+		s.mu.Unlock()
+		return fmt.Errorf("VM not found")
+	}
+
+	vm.Autostart = autostart
+	s.mu.Unlock()
+
+	if err := libvirt.SetDomainAutostart(vm.UUID, autostart); err != nil {
+		return err
+	}
+
+	if err := s.saveVMs(); err != nil {
+		return err
+	}
+
+	go PublishVMEvent(common.ServiceName+":vm_autostart_changed", id, "", "")
+
+	return nil
+}

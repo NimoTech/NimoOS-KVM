@@ -395,3 +395,13 @@ func getDomainGraphicsPorts(dom *libvirt.Domain) (vncPort int, wsPort int, err e
 
 	return vncPort, wsPort, nil
 }
+
+func SetDomainAutostart(uuid string, autostart bool) error {
+	domain, err := GetDomainByUUID(uuid)
+	if err != nil {
+		return err
+	}
+	defer domain.Free()
+
+	return domain.SetAutostart(autostart)
+}

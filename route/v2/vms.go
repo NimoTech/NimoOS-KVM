@@ -129,3 +129,19 @@ func (r *VMRoutes) SetBootOrder(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, common.SuccessResponse(nil))
 }
+
+type SetAutostartRequest struct {
+	Autostart bool `json:"autostart"`
+}
+
+func (r *VMRoutes) SetAutostart(c echo.Context) error {
+	id := c.Param("id")
+	var req SetAutostartRequest
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, common.ErrorResponse(err.Error()))
+	}
+	if err := service.MyService.VM().SetAutostart(id, req.Autostart); err != nil {
+		return c.JSON(http.StatusInternalServerError, common.ErrorResponse(err.Error()))
+	}
+	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]bool{"autostart": req.Autostart}))
+}
