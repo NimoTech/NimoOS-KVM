@@ -1,7 +1,9 @@
 package route
 
 import (
+	"github.com/NimoTech/NimoOS-Common/utils/jwt"
 	v2 "github.com/NimoTech/NimoOS-KVM/route/v2"
+	"github.com/NimoTech/NimoOS-KVM/service"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 )
@@ -27,7 +29,7 @@ func InitV1Router() *echo.Echo {
 	}))
 
 	api := e.Group("/v1/kvm")
-	// api.Use(jwt.JWT(service.GetPublicKey())) // 临时注释以方便测试
+	api.Use(jwt.JWT(service.GetPublicKey()))
 
 	isoRoutes := v2.NewISORoutes()
 	api.GET("/isos", isoRoutes.GetISOs)
@@ -46,6 +48,8 @@ func InitV1Router() *echo.Echo {
 	api.POST("/vms/:id/restart", vmRoutes.RestartVM)
 	api.POST("/vms/:id/pause", vmRoutes.PauseVM)
 	api.POST("/vms/:id/resume", vmRoutes.ResumeVM)
+	api.GET("/vms/:id/vnc", vmRoutes.GetVNC)
+	api.POST("/vms/:id/boot", vmRoutes.SetBootOrder)
 
 	snapshotRoutes := v2.NewSnapshotRoutes()
 	api.GET("/vms/:vm_id/snapshots", snapshotRoutes.GetSnapshots)

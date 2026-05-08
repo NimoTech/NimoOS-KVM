@@ -6,58 +6,115 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
+	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"github.com/NimoTech/NimoOS-KVM/common"
+	"github.com/NimoTech/NimoOS-KVM/model"
+	"go.uber.org/zap"
 )
+
+func parseSize(size string) int64 {
+	size = strings.TrimSpace(size)
+	if size == "" {
+		return -1
+	}
+	space := strings.LastIndexAny(size, "0123456789.")
+	if space < 0 {
+		return -1
+	}
+	numStr := strings.TrimSpace(size[:space+1])
+	unit := strings.TrimSpace(size[space+1:])
+
+	num, err := strconv.ParseFloat(numStr, 64)
+	if err != nil {
+		return -1
+	}
+
+	switch strings.ToUpper(unit) {
+	case "B":
+		return int64(num)
+	case "KB", "K":
+		return int64(num * 1024)
+	case "MB", "M":
+		return int64(num * 1024 * 1024)
+	case "GB", "G":
+		return int64(num * 1024 * 1024 * 1024)
+	case "TB", "T":
+		return int64(num * 1024 * 1024 * 1024 * 1024)
+	default:
+		return -1
+	}
+}
 
 type Downloader struct {
 	ProgressCallback func(progress int)
 }
 
-var isoDownloadURLs = map[string]string{
-	"debian-12":       "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.4.0-amd64-netinst.iso",
-	"ubuntu-2404":     "https://releases.ubuntu.com/24.04/ubuntu-24.04.1-desktop-amd64.iso",
-	"centos-stream-9": "https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/iso/CentOS-Stream-9-latest-x86_64-dvd1.iso",
-	"alpine-319":      "https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/x86_64/alpine-standard-3.19.1-x86_64.iso",
-	"freebsd-14":      "https://download.freebsd.org/releases/amd64/14.0-RELEASE/FreeBSD-14.0-RELEASE-amd64-dvd1.iso",
-	"arch":            "https://geo.mirror.pkgbuild.com/iso/2024.04.01/archlinux-2024.04.01-x86_64.iso",
-}
-
 func (d *Downloader) DownloadISO(isoID string) error {
-	url, ok := isoDownloadURLs[isoID]
-	if !ok {
+	osInfo := model.GetOSByID(isoID)
+	if osInfo == nil || osInfo.DownloadURL == "" {
 		return fmt.Errorf("unsupported ISO: %s", isoID)
 	}
+	url := osInfo.DownloadURL
 
-	isoPath := filepath.Join(common.DefaultStoragePath, "isos", isoID+".iso")
-
-	if err := os.MkdirAll(filepath.Dir(isoPath), 0755); err != nil {
+	isoDir := filepath.Join(common.DefaultStoragePath, "isos")
+	if err := os.MkdirAll(isoDir, 0755); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
+	}
+
+	isoPath := filepath.Join(isoDir, isoID+".iso")
+	tmpPath := isoPath + ".tmp"
+
+	os.Remove(tmpPath)
+
+	headResp, err := http.Head(url)
+	var contentLength int64 = -1
+	if err == nil {
+		contentLength = headResp.ContentLength
+		headResp.Body.Close()
 	}
 
 	resp, err := http.Get(url)
 	if err != nil {
+		logger.Error("ISO download HTTP get failed", zap.String("id", isoID), zap.String("url", url), zap.Error(err))
 		return fmt.Errorf("failed to download ISO: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		logger.Error("ISO download HTTP error", zap.String("id", isoID), zap.String("url", url), zap.Int("status", resp.StatusCode))
 		return fmt.Errorf("download failed with status: %d", resp.StatusCode)
 	}
 
-	file, err := os.Create(isoPath)
+	if contentLength <= 0 {
+		contentLength = resp.ContentLength
+	}
+
+	if contentLength <= 0 {
+		contentLength = parseSize(osInfo.Size)
+		if contentLength > 0 {
+			logger.Info("ISO download using estimated size from config", zap.String("id", isoID), zap.String("size", osInfo.Size), zap.Int64("bytes", contentLength))
+		}
+	}
+
+	file, err := os.Create(tmpPath)
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
-	defer file.Close()
 
-	contentLength := resp.ContentLength
-	if contentLength <= 0 {
-		contentLength = 1024 * 1024 * 1024
-	}
+	removeTmp := true
+	defer func() {
+		file.Close()
+		if removeTmp {
+			os.Remove(tmpPath)
+		}
+	}()
 
 	buf := make([]byte, 1024*1024)
 	totalDownloaded := int64(0)
+	lastReported := -1
 
 	for {
 		n, err := resp.Body.Read(buf)
@@ -73,11 +130,40 @@ func (d *Downloader) DownloadISO(isoID string) error {
 		}
 
 		totalDownloaded += int64(n)
-		progress := int((totalDownloaded * 100) / contentLength)
 
-		if d.ProgressCallback != nil {
-			d.ProgressCallback(progress)
+		if contentLength > 0 {
+			progress := int((totalDownloaded * 100) / contentLength)
+			if progress > 99 {
+				progress = 99
+			}
+			if progress != lastReported && d.ProgressCallback != nil {
+				lastReported = progress
+				d.ProgressCallback(progress)
+			}
+		} else if d.ProgressCallback != nil && lastReported == -1 {
+			lastReported = 0
+			d.ProgressCallback(-1)
 		}
+	}
+
+	file.Close()
+	file = nil
+
+	if err := os.Rename(tmpPath, isoPath); err != nil {
+		return fmt.Errorf("failed to rename temp file: %w", err)
+	}
+
+	removeTmp = false
+
+	if contentLength > 0 && resp.ContentLength > 0 {
+		if fi, err := os.Stat(isoPath); err == nil && fi.Size() != contentLength {
+			os.Remove(isoPath)
+			return fmt.Errorf("downloaded file size %d does not match expected %d", fi.Size(), contentLength)
+		}
+	}
+
+	if d.ProgressCallback != nil {
+		d.ProgressCallback(100)
 	}
 
 	return nil

@@ -78,3 +78,31 @@ func GetNetworkInfo(network *libvirt.Network) (map[string]string, error) {
 		"xmlDesc": info,
 	}, nil
 }
+
+func EnsureNATNetwork() error {
+	conn, err := GetConnection()
+	if err != nil {
+		return err
+	}
+
+	network, err := conn.LookupNetworkByName("default")
+	if err != nil {
+		return fmt.Errorf("failed to lookup default network: %w", err)
+	}
+
+	active, err := network.IsActive()
+	if err != nil {
+		return fmt.Errorf("failed to check default network state: %w", err)
+	}
+
+	if !active {
+		if err := network.SetAutostart(true); err != nil {
+			return fmt.Errorf("failed to set default network autostart: %w", err)
+		}
+		if err := network.Create(); err != nil {
+			return fmt.Errorf("failed to start default network: %w", err)
+		}
+	}
+
+	return nil
+}

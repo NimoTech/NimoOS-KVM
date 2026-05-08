@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
+	"time"
 
 	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"github.com/NimoTech/NimoOS-KVM/common"
@@ -27,7 +27,17 @@ func NewVMService() *VMService {
 		vms: make(map[string]*model.VM),
 	}
 	service.loadVMs()
+	_ = service.RefreshVMStates()
+	go service.StartPeriodicSync()
 	return service
+}
+
+func (s *VMService) StartPeriodicSync() {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		_ = s.RefreshVMStates()
+	}
 }
 
 func (s *VMService) loadVMs() {
@@ -61,10 +71,6 @@ func (s *VMService) saveVMs() error {
 }
 
 func (s *VMService) ListVMs() ([]model.VM, error) {
-	if err := s.RefreshVMStates(); err != nil {
-		return nil, err
-	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -141,6 +147,17 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 	vmID := uuid.New().String()
 	vmUUID := uuid.New().String()
 
+	if vm.NetworkMode == "" {
+		vm.NetworkMode = model.NetworkModeNAT
+	}
+
+	if vm.NetworkMode == model.NetworkModeNAT {
+		if err := libvirt.EnsureNATNetwork(); err != nil {
+			logger.Error("Failed to ensure NAT network", zap.Error(err))
+			return nil, common.NewVMError("NETWORK_SETUP_FAILED", "failed to setup NAT network", err)
+		}
+	}
+
 	diskPath := filepath.Join(config.StoragePath, "vms", vmID, "disk.qcow2")
 	logger.Info("Creating disk", zap.String("path", diskPath), zap.Int("sizeGB", vm.Disk))
 
@@ -155,6 +172,7 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 	newVM.UUID = vmUUID
 	newVM.DiskPath = diskPath
 	newVM.Network = config.NetworkBridge
+	newVM.NetworkMode = vm.NetworkMode
 
 	logger.Info("Creating domain", zap.String("name", newVM.Name), zap.String("uuid", newVM.UUID))
 
@@ -199,25 +217,26 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 
 func (s *VMService) DeleteVM(id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	vm, ok := s.vms[id]
 	if !ok {
+		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
-
 	vmUUID := vm.UUID
 	vmDiskPath := vm.DiskPath
+	s.mu.Unlock()
 
-	if err := libvirt.DeleteDomainByUUID(vmUUID); err != nil {
+	if err := libvirt.DeleteDomainByUUID(vmUUID); err != nil && !libvirt.IsDomainNotFound(err) {
 		return err
 	}
 
-	if err := libvirt.DeleteDisk(vmDiskPath); err != nil {
+	if err := libvirt.DeleteDisk(vmDiskPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 
+	s.mu.Lock()
 	delete(s.vms, id)
+	s.mu.Unlock()
 
 	if err := s.saveVMs(); err != nil {
 		return err
@@ -230,19 +249,35 @@ func (s *VMService) DeleteVM(id string) error {
 
 func (s *VMService) StartVM(id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	vm, ok := s.vms[id]
 	if !ok {
+		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
 
+	if vm.State != "stopped" && vm.State != "crashed" {
+		state := vm.State
+		s.mu.Unlock()
+		return fmt.Errorf("cannot start VM in state: %s", state)
+	}
+
 	if err := libvirt.StartDomainByUUID(vm.UUID); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
 	vm.State = "running"
 	name := vm.Name
+
+	vncPort, wsPort, _ := libvirt.GetDomainGraphicsPortsByName(name)
+	vm.VNCPort = vncPort
+	vm.VNCWebsocketPort = wsPort
+
+	s.mu.Unlock()
+
+	if err := s.saveVMs(); err != nil {
+		return err
+	}
 
 	go PublishVMEvent(common.ServiceName+":vm_started", id, name, "")
 
@@ -251,19 +286,30 @@ func (s *VMService) StartVM(id string) error {
 
 func (s *VMService) StopVM(id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	vm, ok := s.vms[id]
 	if !ok {
+		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
 
+	if vm.State != "running" && vm.State != "paused" {
+		state := vm.State
+		s.mu.Unlock()
+		return fmt.Errorf("cannot stop VM in state: %s", state)
+	}
+
 	if err := libvirt.StopDomainByUUID(vm.UUID); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
 	vm.State = "stopped"
 	name := vm.Name
+	s.mu.Unlock()
+
+	if err := s.saveVMs(); err != nil {
+		return err
+	}
 
 	go PublishVMEvent(common.ServiceName+":vm_stopped", id, name, "")
 
@@ -271,6 +317,10 @@ func (s *VMService) StopVM(id string) error {
 }
 
 func (s *VMService) RestartVM(id string) error {
+	return s.RestartVMWithForce(id, false)
+}
+
+func (s *VMService) RestartVMWithForce(id string, force bool) error {
 	if err := s.StopVM(id); err != nil {
 		return err
 	}
@@ -279,36 +329,89 @@ func (s *VMService) RestartVM(id string) error {
 
 func (s *VMService) PauseVM(id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	vm, ok := s.vms[id]
 	if !ok {
+		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
 
+	if vm.State != "running" {
+		state := vm.State
+		s.mu.Unlock()
+		return fmt.Errorf("cannot pause VM in state: %s", state)
+	}
+
 	if err := libvirt.PauseDomainByUUID(vm.UUID); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
 	vm.State = "paused"
+	name := vm.Name
+	s.mu.Unlock()
+
+	if err := s.saveVMs(); err != nil {
+		return err
+	}
+
+	go PublishVMEvent(common.ServiceName+":vm_paused", id, name, "paused")
+
 	return nil
 }
 
 func (s *VMService) ResumeVM(id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	vm, ok := s.vms[id]
 	if !ok {
+		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
 
+	if vm.State != "paused" {
+		state := vm.State
+		s.mu.Unlock()
+		return fmt.Errorf("cannot resume VM in state: %s", state)
+	}
+
 	if err := libvirt.ResumeDomainByUUID(vm.UUID); err != nil {
+		s.mu.Unlock()
 		return err
 	}
 
 	vm.State = "running"
+	name := vm.Name
+	s.mu.Unlock()
+
+	if err := s.saveVMs(); err != nil {
+		return err
+	}
+
+	go PublishVMEvent(common.ServiceName+":vm_resumed", id, name, "running")
+
 	return nil
+}
+
+func (s *VMService) GetVMVNCInfo(id string) (*model.VM, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	vm, ok := s.vms[id]
+	if !ok {
+		return nil, fmt.Errorf("VM not found")
+	}
+
+	if vm.State != "running" {
+		return vm, nil
+	}
+
+	vncPort, wsPort, err := libvirt.GetDomainGraphicsPortsByName(vm.Name)
+	if err != nil {
+		return vm, err
+	}
+
+	vm.VNCPort = vncPort
+	vm.VNCWebsocketPort = wsPort
+	return vm, nil
 }
 
 func (s *VMService) RefreshVMStates() error {
@@ -318,10 +421,15 @@ func (s *VMService) RefreshVMStates() error {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
+
+	libvirtUUIDs := make(map[string]bool, len(domains))
 
 	for _, dom := range domains {
 		uuidStr, _ := dom.GetUUIDString()
+		if uuidStr == "" {
+			continue
+		}
+		libvirtUUIDs[uuidStr] = true
 		for _, vm := range s.vms {
 			if vm.UUID == uuidStr {
 				state, _ := libvirt.GetDomainState(dom)
@@ -330,35 +438,31 @@ func (s *VMService) RefreshVMStates() error {
 		}
 	}
 
+	deletedIDs := make([]string, 0)
+	for id, vm := range s.vms {
+		if !libvirtUUIDs[vm.UUID] {
+			delete(s.vms, id)
+			deletedIDs = append(deletedIDs, id)
+		}
+	}
+
+	s.mu.Unlock()
+
+	if len(deletedIDs) > 0 {
+		_ = s.saveVMs()
+	}
+
 	return nil
 }
 
-func (s *VMService) SyncVMStatesFromVirsh() error {
-	output, err := libvirt.RunCommand("virsh list --all")
-	if err != nil {
-		return fmt.Errorf("failed to run virsh list: %w", err)
-	}
-
-	lines := strings.Split(output, "\n")
+func (s *VMService) SetBootFromDisk(id string, bootFromDisk bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, line := range lines[2:] {
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-
-		name := fields[1]
-		state := fields[2]
-
-		for _, vm := range s.vms {
-			if vm.Name == name {
-				vm.State = state
-				break
-			}
-		}
+	vm, ok := s.vms[id]
+	if !ok {
+		return fmt.Errorf("VM not found")
 	}
 
-	return nil
+	return libvirt.UpdateDomainBootOrder(vm.UUID, bootFromDisk)
 }

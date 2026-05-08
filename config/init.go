@@ -1,10 +1,13 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 
-	"github.com/NimoTech/NimoOS-KVM/common"
 	"github.com/NimoTech/NimoOS-Common/utils/constants"
+	"github.com/NimoTech/NimoOS-KVM/common"
+	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/spf13/viper"
 )
 
@@ -44,4 +47,23 @@ func Init() {
 	AppLogSettings.LogPath = viper.GetString("log.LogPath")
 	AppLogSettings.LogSaveName = viper.GetString("log.LogSaveName")
 	AppLogSettings.LogFileExt = viper.GetString("log.LogFileExt")
+
+	loadOSList()
+}
+
+func loadOSList() {
+	data, err := os.ReadFile("/etc/nimoos/os.json")
+	if err != nil {
+		fmt.Printf("WARNING: could not load os.json: %v\n", err)
+		return
+	}
+
+	var osList []model.OS
+	if err := json.Unmarshal(data, &osList); err != nil {
+		fmt.Printf("WARNING: could not parse os.json: %v\n", err)
+		return
+	}
+
+	model.SetOSList(osList)
+	fmt.Printf("Loaded %d OS definitions from config\n", len(osList))
 }

@@ -39,11 +39,12 @@ func (r *VMRoutes) CreateVM(c echo.Context) error {
 	}
 
 	vm := &model.VM{
-		Name:   req.Name,
-		VCPU:   req.VCPU,
-		Memory: req.Memory,
-		Disk:   req.Disk,
-		ISOID:  req.ISO,
+		Name:        req.Name,
+		VCPU:        req.VCPU,
+		Memory:      req.Memory,
+		Disk:        req.Disk,
+		ISOID:       req.ISO,
+		NetworkMode: req.NetworkMode,
 	}
 
 	newVM, err := service.MyService.VM().CreateVM(vm)
@@ -99,4 +100,32 @@ func (r *VMRoutes) ResumeVM(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, common.ErrorResponse(err.Error()))
 	}
 	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]string{"status": "resumed"}))
+}
+
+func (r *VMRoutes) GetVNC(c echo.Context) error {
+	id := c.Param("id")
+	vm, err := service.MyService.VM().GetVMVNCInfo(id)
+	if err != nil {
+		return c.JSON(http.StatusNotFound, common.ErrorResponse(err.Error()))
+	}
+	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{
+		"vncPort":          vm.VNCPort,
+		"vncWebsocketPort": vm.VNCWebsocketPort,
+	}))
+}
+
+type SetBootRequest struct {
+	BootFromDisk bool `json:"bootFromDisk"`
+}
+
+func (r *VMRoutes) SetBootOrder(c echo.Context) error {
+	id := c.Param("id")
+	var req SetBootRequest
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, common.ErrorResponse(err.Error()))
+	}
+	if err := service.MyService.VM().SetBootFromDisk(id, req.BootFromDisk); err != nil {
+		return c.JSON(http.StatusInternalServerError, common.ErrorResponse(err.Error()))
+	}
+	return c.JSON(http.StatusOK, common.SuccessResponse(nil))
 }

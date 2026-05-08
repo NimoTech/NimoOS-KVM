@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/NimoTech/NimoOS-KVM/common"
@@ -41,10 +42,12 @@ func (r *ISORoutes) DownloadISO(c echo.Context) error {
 	}
 
 	go func() {
-		_ = service.MyService.ISO().DownloadISO(req.ID, nil)
+		if err := service.MyService.ISO().DownloadISO(req.ID, nil); err != nil {
+			fmt.Printf("[ISO Download] failed for %s: %v\n", req.ID, err)
+		}
 	}()
 
-	return c.JSON(http.StatusAccepted, common.SuccessResponse(map[string]string{"status": "downloading"}))
+	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]string{"status": "downloading"}))
 }
 
 func (r *ISORoutes) DeleteISO(c echo.Context) error {
@@ -61,5 +64,8 @@ func (r *ISORoutes) GetISODownloadProgress(c echo.Context) error {
 		progress := service.MyService.ISO().GetDownloadProgress(id)
 		return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{"status": "downloading", "progress": progress}))
 	}
-	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{"status": "completed", "progress": 100}))
+	if service.MyService.ISO().ISOExists(id) {
+		return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{"status": "completed", "progress": 100}))
+	}
+	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{"status": "available", "progress": 0}))
 }

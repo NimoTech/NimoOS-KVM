@@ -39,6 +39,24 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 				{Name: "name"},
 			},
 		},
+		"pause": {
+			Name:     ServiceName + ":vm_paused",
+			SourceID: ServiceName,
+			PropertyTypeList: []message_bus.PropertyType{
+				{Name: "vm_id"},
+				{Name: "name"},
+				{Name: "status"},
+			},
+		},
+		"resume": {
+			Name:     ServiceName + ":vm_resumed",
+			SourceID: ServiceName,
+			PropertyTypeList: []message_bus.PropertyType{
+				{Name: "vm_id"},
+				{Name: "name"},
+				{Name: "status"},
+			},
+		},
 		"delete": {
 			Name:     ServiceName + ":vm_deleted",
 			SourceID: ServiceName,

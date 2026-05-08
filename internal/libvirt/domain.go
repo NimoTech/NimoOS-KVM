@@ -2,6 +2,8 @@ package libvirt
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 
 	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/model"
@@ -67,9 +69,19 @@ func RestartDomain(domain *libvirt.Domain) error {
 }
 
 func DeleteDomain(domain *libvirt.Domain) error {
-	if err := domain.Destroy(); err != nil {
-		return err
+	defer domain.Free()
+
+	state, _, err := domain.GetState()
+	if err != nil {
+		return fmt.Errorf("failed to get domain state: %w", err)
 	}
+
+	if state == libvirt.DOMAIN_RUNNING || state == libvirt.DOMAIN_PAUSED {
+		if err := domain.Destroy(); err != nil {
+			return fmt.Errorf("failed to destroy domain: %w", err)
+		}
+	}
+
 	return domain.Undefine()
 }
 
@@ -79,6 +91,44 @@ func PauseDomain(domain *libvirt.Domain) error {
 
 func ResumeDomain(domain *libvirt.Domain) error {
 	return domain.Resume()
+}
+
+func UpdateDomainBootOrder(uuid string, bootFromDisk bool) error {
+	conn, err := GetConnection()
+	if err != nil {
+		return err
+	}
+
+	domain, err := conn.LookupDomainByUUIDString(uuid)
+	if err != nil {
+		return fmt.Errorf("failed to find domain: %w", err)
+	}
+	defer domain.Free()
+
+	xml, err := domain.GetXMLDesc(0)
+	if err != nil {
+		return fmt.Errorf("failed to get domain XML: %w", err)
+	}
+
+	var newBootOrder string
+	if bootFromDisk {
+		newBootOrder = `    <boot dev='hd'/>
+    <boot dev='cdrom'/>`
+	} else {
+		newBootOrder = `    <boot dev='cdrom'/>
+    <boot dev='hd'/>`
+	}
+
+	// 替换启动顺序
+	re := regexp.MustCompile(`    <boot dev='[^']*'/>[\s\S]*?    <boot dev='[^']*'/>`)
+	newXML := re.ReplaceAllString(xml, newBootOrder)
+
+	// 重新定义域
+	if _, err := conn.DomainDefineXML(newXML); err != nil {
+		return fmt.Errorf("failed to redefine domain: %w", err)
+	}
+
+	return nil
 }
 
 func StartDomainByUUID(uuid string) error {
@@ -128,6 +178,8 @@ func GetDomainState(domain *libvirt.Domain) (string, error) {
 	}
 
 	switch state {
+	case libvirt.DOMAIN_NOSTATE:
+		return "nostate", nil
 	case libvirt.DOMAIN_RUNNING:
 		return "running", nil
 	case libvirt.DOMAIN_BLOCKED:
@@ -205,24 +257,36 @@ func ListSnapshots(domain *libvirt.Domain) ([]libvirt.DomainSnapshot, error) {
 func generateDomainXML(vm *model.VM) string {
 	osConfig := model.GetOSConfig(vm.ISOID)
 
-	diskDriverType := osConfig.DiskType
-	if diskDriverType == "" {
-		diskDriverType = "qcow2"
+	diskDriverType := "qcow2"
+	nicModel := "virtio"
+	machineType := "pc-q35-7.2"
+
+	if osConfig != nil {
+		if osConfig.DiskType != "" {
+			diskDriverType = osConfig.DiskType
+		}
+		if osConfig.NICModel != "" {
+			nicModel = osConfig.NICModel
+		}
+		if osConfig.MachineType != "" {
+			machineType = osConfig.MachineType
+		}
 	}
 
-	nicModel := osConfig.NICModel
-	if nicModel == "" {
-		nicModel = "virtio"
-	}
-
-	machineType := osConfig.MachineType
-	if machineType == "" {
-		machineType = "pc-q35-7.2"
-	}
-
-	bootDev := osConfig.BootDev
-	if bootDev == "" {
-		bootDev = "cdrom"
+	var interfaceXML string
+	switch vm.NetworkMode {
+	case model.NetworkModeNAT, "":
+		interfaceXML = fmt.Sprintf(`
+    <interface type='network'>
+      <source network='default'/>
+      <model type='%s'/>
+    </interface>`, nicModel)
+	default:
+		interfaceXML = fmt.Sprintf(`
+    <interface type='bridge'>
+      <source bridge='%s'/>
+      <model type='%s'/>
+    </interface>`, vm.Network, nicModel)
 	}
 
 	return fmt.Sprintf(`
@@ -234,7 +298,8 @@ func generateDomainXML(vm *model.VM) string {
   <vcpu placement='static'>%d</vcpu>
   <os>
     <type arch='x86_64' machine='%s'>hvm</type>
-    <boot dev='%s'/>
+    <boot dev='cdrom'/>
+    <boot dev='hd'/>
   </os>
   <devices>
     <disk type='file' device='disk'>
@@ -248,11 +313,8 @@ func generateDomainXML(vm *model.VM) string {
       <target dev='hda' bus='sata'/>
       <readonly/>
     </disk>
-    <interface type='bridge'>
-      <source bridge='%s'/>
-      <model type='%s'/>
-    </interface>
-    <graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0'>
+    %s
+    <graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0' websocket='-1'>
       <listen type='address' address='0.0.0.0'/>
     </graphics>
     <input type='mouse' bus='ps2'/>
@@ -265,13 +327,19 @@ func generateDomainXML(vm *model.VM) string {
 		vm.Memory,
 		vm.VCPU,
 		machineType,
-		bootDev,
 		diskDriverType,
 		vm.DiskPath,
 		fmt.Sprintf("%s/isos/%s.iso", config.StoragePath, vm.ISOID),
-		vm.Network,
-		nicModel,
+		interfaceXML,
 	)
+}
+
+func IsDomainNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	_, ok := err.(libvirt.Error)
+	return ok
 }
 
 func DomainExists(name string) (bool, error) {
@@ -282,7 +350,7 @@ func DomainExists(name string) (bool, error) {
 
 	dom, err := conn.LookupDomainByName(name)
 	if err != nil {
-		if _, ok := err.(libvirt.Error); ok {
+		if IsDomainNotFound(err) {
 			return false, nil
 		}
 		return false, err
@@ -290,4 +358,40 @@ func DomainExists(name string) (bool, error) {
 
 	dom.Free()
 	return true, nil
+}
+
+func GetDomainGraphicsPortsByName(name string) (vncPort int, wsPort int, err error) {
+	conn, errConn := GetConnection()
+	if errConn != nil {
+		return 0, 0, errConn
+	}
+
+	dom, errLookup := conn.LookupDomainByName(name)
+	if errLookup != nil {
+		return 0, 0, errLookup
+	}
+	defer dom.Free()
+
+	return getDomainGraphicsPorts(dom)
+}
+
+func getDomainGraphicsPorts(dom *libvirt.Domain) (vncPort int, wsPort int, err error) {
+	xml, errDesc := dom.GetXMLDesc(0)
+	if errDesc != nil {
+		return 0, 0, fmt.Errorf("failed to get domain XML: %w", errDesc)
+	}
+
+	re := regexp.MustCompile(`graphics type='vnc' port='(\d+)'`)
+	matches := re.FindStringSubmatch(xml)
+	if len(matches) > 1 {
+		vncPort, _ = strconv.Atoi(matches[1])
+	}
+
+	reWS := regexp.MustCompile(`graphics type='vnc'.*websocket='(\d+)'`)
+	matchesWS := reWS.FindStringSubmatch(xml)
+	if len(matchesWS) > 1 {
+		wsPort, _ = strconv.Atoi(matchesWS[1])
+	}
+
+	return vncPort, wsPort, nil
 }

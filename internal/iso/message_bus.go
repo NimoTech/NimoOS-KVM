@@ -1,6 +1,8 @@
 package iso
 
 import (
+	"fmt"
+
 	"github.com/NimoTech/NimoOS-Common/external"
 	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"go.uber.org/zap"
@@ -16,7 +18,7 @@ const (
 func PublishProgressEvent(isoID string, progress int) {
 	properties := map[string]string{
 		"iso_id":   isoID,
-		"progress": string(rune(progress + '0')),
+		"progress": fmt.Sprintf("%d", progress),
 	}
 
 	if err := publishEvent(EventProgress, properties); err != nil {

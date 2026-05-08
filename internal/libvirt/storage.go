@@ -29,7 +29,8 @@ func CreateDisk(path string, sizeGB int) error {
 }
 
 func DeleteDisk(path string) error {
-	return os.Remove(path)
+	vmDir := filepath.Dir(path)
+	return os.RemoveAll(vmDir)
 }
 
 func CreateStoragePool(name, path string) error {
