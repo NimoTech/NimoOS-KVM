@@ -42,6 +42,7 @@ func InitV1Router() *echo.Echo {
 	api.GET("/vms", vmRoutes.GetVMs)
 	api.GET("/vms/:id", vmRoutes.GetVM)
 	api.POST("/vms", vmRoutes.CreateVM)
+	api.PUT("/vms/:id", vmRoutes.UpdateVM)
 	api.DELETE("/vms/:id", vmRoutes.DeleteVM)
 	api.POST("/vms/:id/start", vmRoutes.StartVM)
 	api.POST("/vms/:id/stop", vmRoutes.StopVM)
@@ -61,6 +62,9 @@ func InitV1Router() *echo.Echo {
 	settingsRoutes := v2.NewSettingsRoutes()
 	api.GET("/settings", settingsRoutes.GetSettings)
 	api.PUT("/settings", settingsRoutes.UpdateSettings)
+
+	hostInfoRoutes := v2.NewHostInfoRoutes()
+	api.GET("/host-info", hostInfoRoutes.GetHostInfo)
 
 	return e
 }

@@ -39,12 +39,16 @@ func (r *VMRoutes) CreateVM(c echo.Context) error {
 	}
 
 	vm := &model.VM{
-		Name:        req.Name,
-		VCPU:        req.VCPU,
-		Memory:      req.Memory,
-		Disk:        req.Disk,
-		ISOID:       req.ISO,
-		NetworkMode: req.NetworkMode,
+		Name:             req.Name,
+		VCPU:             req.VCPU,
+		Memory:           req.Memory,
+		Disk:             req.Disk,
+		ISO:              req.ISO,
+		OSType:           req.OS,
+		NetworkMode:      req.NetworkMode,
+		NetworkInterface: req.NetworkInterface,
+		Firmware:         req.Firmware,
+		BootFromDisk:     req.BootFromDisk,
 	}
 
 	newVM, err := service.MyService.VM().CreateVM(vm)
@@ -60,6 +64,32 @@ func (r *VMRoutes) DeleteVM(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, common.ErrorResponse(err.Error()))
 	}
 	return c.JSON(http.StatusOK, common.SuccessResponse(nil))
+}
+
+func (r *VMRoutes) UpdateVM(c echo.Context) error {
+	id := c.Param("id")
+	var req model.CreateVMRequest
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, common.ErrorResponse(err.Error()))
+	}
+
+	vm := &model.VM{
+		Name:             req.Name,
+		VCPU:             req.VCPU,
+		Memory:           req.Memory,
+		Disk:             req.Disk,
+		ISO:              req.ISO,
+		NetworkMode:      req.NetworkMode,
+		NetworkInterface: req.NetworkInterface,
+		Firmware:         req.Firmware,
+		BootFromDisk:     req.BootFromDisk,
+	}
+
+	updatedVM, err := service.MyService.VM().UpdateVM(id, vm)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, common.ErrorResponse(err.Error()))
+	}
+	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{"data": updatedVM}))
 }
 
 func (r *VMRoutes) StartVM(c echo.Context) error {

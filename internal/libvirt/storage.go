@@ -1,6 +1,7 @@
 package libvirt
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -85,4 +86,44 @@ func RunCommand(cmd string) (string, error) {
 		return "", fmt.Errorf("command failed: %w, output: %s", err, string(output))
 	}
 	return string(output), nil
+}
+
+type qemuImgInfo struct {
+	VirtualSize int64 `json:"virtual-size"`
+	ActualSize  int64 `json:"actual-size"`
+}
+
+func GetDiskUsagePercent(diskPath string, diskSizeGB int) float64 {
+	if diskPath == "" || diskSizeGB <= 0 {
+		return 0
+	}
+
+	if _, err := os.Stat(diskPath); os.IsNotExist(err) {
+		return 0
+	}
+
+	cmd := fmt.Sprintf("qemu-img info --output json %s", diskPath)
+	output, err := RunCommand(cmd)
+	if err != nil {
+		return 0
+	}
+
+	var info qemuImgInfo
+	if err := json.Unmarshal([]byte(output), &info); err != nil {
+		return 0
+	}
+
+	if info.VirtualSize <= 0 {
+		return 0
+	}
+
+	percent := float64(info.ActualSize) / float64(info.VirtualSize) * 100
+	if percent > 100 {
+		percent = 100
+	}
+	if percent < 0 {
+		percent = 0
+	}
+
+	return percent
 }

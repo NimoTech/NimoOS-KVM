@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/libvirt/libvirt-go"
 )
@@ -255,26 +254,20 @@ func ListSnapshots(domain *libvirt.Domain) ([]libvirt.DomainSnapshot, error) {
 }
 
 func generateDomainXML(vm *model.VM) string {
-	osConfig := model.GetOSConfig(vm.ISOID)
-
-	diskDriverType := "qcow2"
-	nicModel := "virtio"
-	machineType := "pc-q35-7.2"
-
-	if osConfig != nil {
-		if osConfig.DiskType != "" {
-			diskDriverType = osConfig.DiskType
-		}
-		if osConfig.NICModel != "" {
-			nicModel = osConfig.NICModel
-		}
-		if osConfig.MachineType != "" {
-			machineType = osConfig.MachineType
+	xmlVM := *vm
+	if xmlVM.NetworkMode != model.NetworkModeNAT && xmlVM.NetworkMode != "" && xmlVM.NetworkInterface != "" {
+		bridgeName, err := EnsureBridgeForInterface(xmlVM.NetworkInterface)
+		if err == nil {
+			xmlVM.NetworkInterface = bridgeName
 		}
 	}
 
+	diskDriverType := "qcow2"
+	nicModel := "virtio"
+	machineType := "q35"
+
 	var interfaceXML string
-	switch vm.NetworkMode {
+	switch xmlVM.NetworkMode {
 	case model.NetworkModeNAT, "":
 		interfaceXML = fmt.Sprintf(`
     <interface type='network'>
@@ -286,7 +279,57 @@ func generateDomainXML(vm *model.VM) string {
     <interface type='bridge'>
       <source bridge='%s'/>
       <model type='%s'/>
-    </interface>`, vm.Network, nicModel)
+    </interface>`, xmlVM.NetworkInterface, nicModel)
+	}
+
+	var hasUEFIFirmware bool
+	if xmlVM.Firmware == "uefi" {
+		hasUEFIFirmware = true
+	}
+
+	osSection := fmt.Sprintf(`<os%s>
+    <type arch='x86_64' machine='%s'>hvm</type>
+    %s
+  </os>`, func() string {
+		if hasUEFIFirmware {
+			return " firmware='efi'"
+		}
+		return ""
+	}(), machineType,
+		func() string {
+			if xmlVM.BootFromDisk {
+				return `<boot dev='hd'/>
+    <boot dev='cdrom'/>`
+			}
+			return `<boot dev='cdrom'/>
+    <boot dev='hd'/>`
+		}(),
+	)
+
+	var cdromXML string
+	if xmlVM.ISO != "" && !xmlVM.BootFromDisk {
+		cdromXML = fmt.Sprintf(`
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <source file='%s'/>
+      <target dev='hda' bus='sata'/>
+      <readonly/>
+    </disk>`, xmlVM.ISO)
+	} else {
+		cdromXML = `
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <target dev='hda' bus='sata'/>
+      <readonly/>
+    </disk>`
+	}
+
+	var featuresXML string
+	if xmlVM.Firmware == "uefi" {
+		featuresXML = `
+  <features>
+    <acpi/>
+  </features>`
 	}
 
 	return fmt.Sprintf(`
@@ -296,23 +339,14 @@ func generateDomainXML(vm *model.VM) string {
   <memory unit='MiB'>%d</memory>
   <currentMemory unit='MiB'>%d</currentMemory>
   <vcpu placement='static'>%d</vcpu>
-  <os>
-    <type arch='x86_64' machine='%s'>hvm</type>
-    <boot dev='cdrom'/>
-    <boot dev='hd'/>
-  </os>
+  %s%s
   <devices>
     <disk type='file' device='disk'>
       <driver name='qemu' type='%s'/>
       <source file='%s'/>
       <target dev='vda' bus='virtio'/>
     </disk>
-    <disk type='file' device='cdrom'>
-      <driver name='qemu' type='raw'/>
-      <source file='%s'/>
-      <target dev='hda' bus='sata'/>
-      <readonly/>
-    </disk>
+    %s
     %s
     <graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0' websocket='-1'>
       <listen type='address' address='0.0.0.0'/>
@@ -321,17 +355,54 @@ func generateDomainXML(vm *model.VM) string {
     <input type='keyboard' bus='ps2'/>
   </devices>
 </domain>`,
-		vm.Name,
-		vm.UUID,
-		vm.Memory,
-		vm.Memory,
-		vm.VCPU,
-		machineType,
+		xmlVM.Name,
+		xmlVM.UUID,
+		xmlVM.Memory,
+		xmlVM.Memory,
+		xmlVM.VCPU,
+		osSection,
+		featuresXML,
 		diskDriverType,
-		vm.DiskPath,
-		fmt.Sprintf("%s/isos/%s.iso", config.StoragePath, vm.ISOID),
+		xmlVM.DiskPath,
+		cdromXML,
 		interfaceXML,
 	)
+}
+
+func ReconfigureDomain(vm *model.VM) error {
+	conn, err := GetConnection()
+	if err != nil {
+		return err
+	}
+
+	domain, err := conn.LookupDomainByUUIDString(vm.UUID)
+	if err != nil {
+		return fmt.Errorf("failed to find domain: %w", err)
+	}
+	defer domain.Free()
+
+	origName, err := domain.GetName()
+	if err != nil {
+		return fmt.Errorf("failed to get domain name: %w", err)
+	}
+
+	savedName := vm.Name
+	xmlVM := *vm
+	xmlVM.Name = origName
+	xml := generateDomainXML(&xmlVM)
+
+	_, err = conn.DomainDefineXML(xml)
+	if err != nil {
+		return fmt.Errorf("failed to redefine domain: %w", err)
+	}
+
+	if savedName != origName {
+		if err := domain.Rename(savedName, 0); err != nil {
+			return fmt.Errorf("failed to rename domain: %w", err)
+		}
+	}
+
+	return nil
 }
 
 func IsDomainNotFound(err error) bool {

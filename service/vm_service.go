@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -50,6 +51,9 @@ func (s *VMService) loadVMs() {
 	}
 	for _, vm := range vms {
 		vmCopy := vm
+		if vmCopy.Firmware == "" {
+			vmCopy.Firmware = "bios"
+		}
 		s.vms[vm.ID] = &vmCopy
 	}
 }
@@ -72,14 +76,24 @@ func (s *VMService) saveVMs() error {
 
 func (s *VMService) ListVMs() ([]model.VM, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	result := make([]model.VM, 0)
 	for _, vm := range s.vms {
-		result = append(result, *vm)
+		vmCopy := *vm
+		vmCopy.DiskUsedPercent = libvirt.GetDiskUsagePercent(vmCopy.DiskPath, vmCopy.Disk)
+		result = append(result, vmCopy)
 	}
 
+	s.mu.Unlock()
+
+	sortVMsByCreatedAt(result)
 	return result, nil
+}
+
+func sortVMsByCreatedAt(vms []model.VM) {
+	sort.Slice(vms, func(i, j int) bool {
+		return vms[i].CreatedAt.After(vms[j].CreatedAt)
+	})
 }
 
 func (s *VMService) GetVM(id string) (*model.VM, error) {
@@ -91,11 +105,13 @@ func (s *VMService) GetVM(id string) (*model.VM, error) {
 		return nil, fmt.Errorf("VM not found")
 	}
 
-	return vm, nil
+	vmCopy := *vm
+	vmCopy.DiskUsedPercent = libvirt.GetDiskUsagePercent(vmCopy.DiskPath, vmCopy.Disk)
+	return &vmCopy, nil
 }
 
 func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
-	logger.Info("CreateVM called", zap.String("name", vm.Name), zap.Int("vcpu", vm.VCPU), zap.Int("memory", vm.Memory), zap.Int("disk", vm.Disk), zap.String("iso", vm.ISOID))
+	logger.Info("CreateVM called", zap.String("name", vm.Name), zap.Int("vcpu", vm.VCPU), zap.Int("memory", vm.Memory), zap.Int("disk", vm.Disk), zap.String("iso", vm.ISO))
 
 	if vm.Name == "" {
 		logger.Error("Validation failed", zap.String("field", "name"), zap.String("error", "empty"))
@@ -117,18 +133,16 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 		return nil, common.ErrInvalidDisk
 	}
 
-	if vm.ISOID == "" {
+	if vm.ISO == "" {
 		logger.Error("Validation failed", zap.String("field", "iso"), zap.String("error", "empty"))
-		return nil, fmt.Errorf("ISO ID cannot be empty")
+		return nil, fmt.Errorf("ISO path cannot be empty")
 	}
 
-	osInfo := model.GetOSByID(vm.ISOID)
-	if osInfo == nil {
-		logger.Error("Validation failed", zap.String("field", "iso"), zap.String("value", vm.ISOID), zap.String("error", "invalid"))
-		return nil, common.ErrInvalidISO
+	if vm.OSType == "" {
+		vm.OSType = "Linux"
 	}
 
-	isoPath := filepath.Join(config.StoragePath, "isos", vm.ISOID+".iso")
+	isoPath := vm.ISO
 	if _, err := os.Stat(isoPath); os.IsNotExist(err) {
 		logger.Error("ISO file not found", zap.String("path", isoPath))
 		return nil, common.NewVMError("ISO_FILE_NOT_FOUND", fmt.Sprintf("ISO file not found: %s", isoPath), err)
@@ -151,6 +165,10 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 		vm.NetworkMode = model.NetworkModeNAT
 	}
 
+	if vm.Firmware == "" {
+		vm.Firmware = "bios"
+	}
+
 	if vm.NetworkMode == model.NetworkModeNAT {
 		if err := libvirt.EnsureNATNetwork(); err != nil {
 			logger.Error("Failed to ensure NAT network", zap.Error(err))
@@ -167,12 +185,17 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 	}
 	logger.Info("Disk created successfully", zap.String("path", diskPath))
 
-	newVM := model.NewVM(vm.Name, vm.VCPU, vm.Memory, vm.Disk, vm.ISOID, osInfo.Name)
+	newVM := model.NewVM(vm.Name, vm.VCPU, vm.Memory, vm.Disk, vm.ISO, vm.OSType)
 	newVM.ID = vmID
 	newVM.UUID = vmUUID
 	newVM.DiskPath = diskPath
-	newVM.Network = config.NetworkBridge
+	if vm.NetworkInterface != "" {
+		newVM.NetworkInterface = vm.NetworkInterface
+	} else {
+		newVM.NetworkInterface = config.NetworkBridge
+	}
 	newVM.NetworkMode = vm.NetworkMode
+	newVM.Firmware = vm.Firmware
 
 	logger.Info("Creating domain", zap.String("name", newVM.Name), zap.String("uuid", newVM.UUID))
 
@@ -201,15 +224,61 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 
 func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	existingVM, ok := s.vms[id]
 	if !ok {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("VM not found")
+	}
+
+	if existingVM.State != "stopped" && existingVM.State != "crashed" {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("VM settings can only be modified when VM is stopped")
 	}
 
 	if vm.Name != "" {
 		existingVM.Name = vm.Name
+	}
+	if vm.VCPU > 0 {
+		existingVM.VCPU = vm.VCPU
+	}
+	if vm.Memory > 0 {
+		existingVM.Memory = vm.Memory
+	}
+	if vm.ISO != "" || vm.ISO == "" {
+		existingVM.ISO = vm.ISO
+	}
+	if vm.NetworkMode != "" {
+		existingVM.NetworkMode = vm.NetworkMode
+	}
+	if vm.NetworkInterface != "" {
+		existingVM.NetworkInterface = vm.NetworkInterface
+	}
+	if vm.Firmware != "" {
+		existingVM.Firmware = vm.Firmware
+	}
+	if vm.BootFromDisk {
+		existingVM.BootFromDisk = true
+	} else if !vm.BootFromDisk && vm.ISO != "" {
+		existingVM.BootFromDisk = false
+	}
+
+	s.mu.Unlock()
+
+	if err := libvirt.ReconfigureDomain(existingVM); err != nil {
+		logger.Error("Failed to reconfigure domain", zap.String("vmID", id), zap.Error(err))
+		return nil, fmt.Errorf("failed to update domain configuration: %w", err)
+	}
+
+	vmsCopy := make([]model.VM, 0, len(s.vms))
+	s.mu.Lock()
+	for _, v := range s.vms {
+		vmsCopy = append(vmsCopy, *v)
+	}
+	s.mu.Unlock()
+
+	if err := storage.SaveVMs(vmsCopy); err != nil {
+		return nil, err
 	}
 
 	return existingVM, nil

@@ -106,3 +106,47 @@ func EnsureNATNetwork() error {
 
 	return nil
 }
+
+func isBridge(iface string) (bool, error) {
+	out, err := RunCommand(fmt.Sprintf("brctl show %s 2>/dev/null", iface))
+	if err != nil {
+		return false, nil
+	}
+	return len(out) > 0, nil
+}
+
+func EnsureBridgeForInterface(iface string) (string, error) {
+	if iface == "" {
+		return "", fmt.Errorf("interface name is empty")
+	}
+
+	isBr, err := isBridge(iface)
+	if err != nil {
+		return "", err
+	}
+	if isBr {
+		return iface, nil
+	}
+
+	bridgeName := fmt.Sprintf("br-%s", iface)
+
+	// 检查网桥是否已存在
+	out, err := RunCommand(fmt.Sprintf("brctl show %s 2>/dev/null", bridgeName))
+	if err == nil && len(out) > 0 {
+		return bridgeName, nil
+	}
+
+	// 创建网桥
+	cmds := []string{
+		fmt.Sprintf("brctl addbr %s", bridgeName),
+		fmt.Sprintf("brctl addif %s %s", bridgeName, iface),
+		fmt.Sprintf("ip link set %s up", bridgeName),
+	}
+	for _, cmd := range cmds {
+		if _, err := RunCommand(cmd); err != nil {
+			return "", fmt.Errorf("failed to execute '%s': %w", cmd, err)
+		}
+	}
+
+	return bridgeName, nil
+}
