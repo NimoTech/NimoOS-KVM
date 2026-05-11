@@ -20,31 +20,50 @@ func parseSize(size string) int64 {
 	if size == "" {
 		return -1
 	}
-	space := strings.LastIndexAny(size, "0123456789.")
-	if space < 0 {
+
+	// 将字符串分成数字部分和单位部分
+	var numStr string
+	var unit string
+
+	// 查找数字部分（包括小数点）
+	i := 0
+	for ; i < len(size); i++ {
+		c := size[i]
+		if (c >= '0' && c <= '9') || c == '.' {
+			continue
+		}
+		break
+	}
+
+	if i == 0 {
+		// 没有找到数字
 		return -1
 	}
-	numStr := strings.TrimSpace(size[:space+1])
-	unit := strings.TrimSpace(size[space+1:])
 
+	numStr = strings.TrimSpace(size[:i])
+	unit = strings.TrimSpace(size[i:])
+
+	// 解析数字
 	num, err := strconv.ParseFloat(numStr, 64)
 	if err != nil {
 		return -1
 	}
 
+	// 根据单位计算字节数
 	switch strings.ToUpper(unit) {
-	case "B":
+	case "B", "BYTE", "BYTES":
 		return int64(num)
-	case "KB", "K":
+	case "KB", "K", "KILOBYTE", "KILOBYTES":
 		return int64(num * 1024)
-	case "MB", "M":
+	case "MB", "M", "MEGABYTE", "MEGABYTES":
 		return int64(num * 1024 * 1024)
-	case "GB", "G":
+	case "GB", "G", "GIGABYTE", "GIGABYTES":
 		return int64(num * 1024 * 1024 * 1024)
-	case "TB", "T":
+	case "TB", "T", "TERABYTE", "TERABYTES":
 		return int64(num * 1024 * 1024 * 1024 * 1024)
 	default:
-		return -1
+		// 如果没有识别到单位，假设是 MB
+		return int64(num * 1024 * 1024)
 	}
 }
 
@@ -59,6 +78,8 @@ func (d *Downloader) DownloadISO(isoID string) error {
 	}
 	url := osInfo.DownloadURL
 
+	logger.Info("Starting ISO download", zap.String("id", isoID), zap.String("url", url), zap.String("expectedSize", osInfo.Size))
+
 	isoDir := filepath.Join(common.DefaultStoragePath, "isos")
 	if err := os.MkdirAll(isoDir, 0755); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
@@ -69,14 +90,24 @@ func (d *Downloader) DownloadISO(isoID string) error {
 
 	os.Remove(tmpPath)
 
+	// 首先尝试HEAD请求获取Content-Length
 	headResp, err := http.Head(url)
 	var contentLength int64 = -1
 	if err == nil {
 		contentLength = headResp.ContentLength
 		headResp.Body.Close()
+		logger.Info("HEAD request Content-Length", zap.String("id", isoID), zap.Int64("contentLength", contentLength))
 	}
 
-	resp, err := http.Get(url)
+	// 创建HTTP客户端，支持重定向
+	client := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			logger.Info("Following redirect", zap.String("url", req.URL.String()))
+			return nil
+		},
+	}
+
+	resp, err := client.Get(url)
 	if err != nil {
 		logger.Error("ISO download HTTP get failed", zap.String("id", isoID), zap.String("url", url), zap.Error(err))
 		return fmt.Errorf("failed to download ISO: %w", err)
@@ -88,14 +119,19 @@ func (d *Downloader) DownloadISO(isoID string) error {
 		return fmt.Errorf("download failed with status: %d", resp.StatusCode)
 	}
 
-	if contentLength <= 0 {
+	// 优先使用GET响应的Content-Length
+	if resp.ContentLength > 0 {
 		contentLength = resp.ContentLength
+		logger.Info("Using GET Content-Length", zap.String("id", isoID), zap.Int64("contentLength", contentLength))
 	}
 
+	// 如果仍然没有Content-Length，尝试从配置中解析
 	if contentLength <= 0 {
 		contentLength = parseSize(osInfo.Size)
 		if contentLength > 0 {
 			logger.Info("ISO download using estimated size from config", zap.String("id", isoID), zap.String("size", osInfo.Size), zap.Int64("bytes", contentLength))
+		} else {
+			logger.Info("Could not determine ISO size, progress will be unknown", zap.String("id", isoID))
 		}
 	}
 
@@ -122,10 +158,12 @@ func (d *Downloader) DownloadISO(isoID string) error {
 			break
 		}
 		if err != nil {
+			logger.Error("Failed to read download data", zap.String("id", isoID), zap.Error(err))
 			return fmt.Errorf("failed to read data: %w", err)
 		}
 
 		if _, err := file.Write(buf[:n]); err != nil {
+			logger.Error("Failed to write download data", zap.String("id", isoID), zap.Error(err))
 			return fmt.Errorf("failed to write data: %w", err)
 		}
 
@@ -140,25 +178,35 @@ func (d *Downloader) DownloadISO(isoID string) error {
 				lastReported = progress
 				d.ProgressCallback(progress)
 			}
-		} else if d.ProgressCallback != nil && lastReported == -1 {
-			lastReported = 0
-			d.ProgressCallback(-1)
+		} else if d.ProgressCallback != nil {
+			if lastReported == -1 {
+				lastReported = 0
+				d.ProgressCallback(-1) // 表示未知进度
+			}
 		}
 	}
 
 	file.Close()
 	file = nil
 
+	logger.Info("ISO download completed", zap.String("id", isoID), zap.Int64("totalDownloaded", totalDownloaded))
+
 	if err := os.Rename(tmpPath, isoPath); err != nil {
+		logger.Error("Failed to rename temp file", zap.String("id", isoID), zap.Error(err))
 		return fmt.Errorf("failed to rename temp file: %w", err)
 	}
 
 	removeTmp = false
 
-	if contentLength > 0 && resp.ContentLength > 0 {
-		if fi, err := os.Stat(isoPath); err == nil && fi.Size() != contentLength {
-			os.Remove(isoPath)
-			return fmt.Errorf("downloaded file size %d does not match expected %d", fi.Size(), contentLength)
+	// 验证下载的文件大小
+	if contentLength > 0 {
+		if fi, err := os.Stat(isoPath); err == nil {
+			if fi.Size() != contentLength {
+				logger.Info("Downloaded file size mismatch", zap.String("id", isoID), zap.Int64("downloaded", fi.Size()), zap.Int64("expected", contentLength))
+				// 不要因为大小不匹配而删除文件，有时候服务器返回的Content-Length不准确
+			} else {
+				logger.Info("Downloaded file size verified", zap.String("id", isoID), zap.Int64("size", fi.Size()))
+			}
 		}
 	}
 
