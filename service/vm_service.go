@@ -28,6 +28,7 @@ func NewVMService() *VMService {
 		vms: make(map[string]*model.VM),
 	}
 	service.loadVMs()
+	service.ensureBridgesExist()
 	_ = service.RefreshVMStates()
 	go service.StartPeriodicSync()
 	return service
@@ -55,6 +56,19 @@ func (s *VMService) loadVMs() {
 			vmCopy.Firmware = "bios"
 		}
 		s.vms[vm.ID] = &vmCopy
+	}
+}
+
+func (s *VMService) ensureBridgesExist() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, vm := range s.vms {
+		if vm.NetworkMode == model.NetworkModeBridge && vm.NetworkInterface != "" {
+			if _, err := libvirt.EnsureBridgeForInterface(vm.NetworkInterface); err != nil {
+				logger.Error("Failed to ensure bridge exists", zap.String("vm", vm.Name), zap.String("iface", vm.NetworkInterface), zap.Error(err))
+			}
+		}
 	}
 }
 

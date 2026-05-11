@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/libvirt/libvirt-go"
@@ -262,10 +263,63 @@ func generateDomainXML(vm *model.VM) string {
 		}
 	}
 
+	// 判断 OS 类型
+	isWindows := false
+	if xmlVM.OSType != "" {
+		// 检查 OS 类型是否包含 "windows" (不区分大小写)
+		osTypeLower := strings.ToLower(xmlVM.OSType)
+		if strings.Contains(osTypeLower, "windows") {
+			isWindows = true
+		}
+	}
+
+	// 判断 Stage 阶段：iso 或 disk
+	stage := "iso"
+	if xmlVM.BootFromDisk {
+		stage = "disk"
+	}
+
 	diskDriverType := "qcow2"
-	nicModel := "virtio"
 	machineType := "q35"
 
+	// 根据 OS 类型和 Stage 选择配置
+	var diskBus, nicModel, videoModel string
+	var addSerial bool
+	var showCDROM bool
+
+	if isWindows {
+		// Windows 逻辑
+		if stage == "iso" {
+			diskBus = "sata"
+			nicModel = "e1000e"
+			videoModel = "vga"
+			addSerial = false
+			showCDROM = true
+		} else {
+			diskBus = "virtio"
+			nicModel = "virtio"
+			videoModel = "qxl"
+			addSerial = false
+			showCDROM = false
+		}
+	} else {
+		// Linux 逻辑
+		if stage == "iso" {
+			diskBus = "virtio"
+			nicModel = "virtio"
+			videoModel = "vga"
+			addSerial = true
+			showCDROM = true
+		} else {
+			diskBus = "virtio"
+			nicModel = "virtio"
+			videoModel = "virtio"
+			addSerial = true
+			showCDROM = false
+		}
+	}
+
+	// 网络接口 XML（始终使用 vhost 队列）
 	var interfaceXML string
 	switch xmlVM.NetworkMode {
 	case model.NetworkModeNAT, "":
@@ -284,64 +338,111 @@ func generateDomainXML(vm *model.VM) string {
     </interface>`, xmlVM.NetworkInterface, nicModel, xmlVM.VCPU)
 	}
 
-	var hasUEFIFirmware bool
-	if xmlVM.Firmware == "uefi" {
-		hasUEFIFirmware = true
-	}
-
-	var osSection string
-	if hasUEFIFirmware {
-		// UEFI 模式：使用 pflash 加载 OVMF 固件
-		osSection = fmt.Sprintf(`<os>
-    <type arch='x86_64' machine='%s'>hvm</type>
-    <loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE_4M.fd</loader>
-    <nvram template='/usr/share/OVMF/OVMF_VARS_4M.fd'/>
-    %s
-  </os>`, machineType,
-			func() string {
-				if xmlVM.BootFromDisk {
-					return `<boot dev='hd'/>
-    <boot dev='cdrom'/>`
-				}
-				return `<boot dev='cdrom'/>
-    <boot dev='hd'/>`
-			}(),
-		)
+	// 磁盘 XML
+	var diskXML string
+	if diskBus == "sata" {
+		diskXML = fmt.Sprintf(`
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='%s' io='native' cache='none' discard='unmap'/>
+      <source file='%s'/>
+      <target dev='sda' bus='sata'/>
+      <address type='drive' controller='0' bus='0' target='0' unit='0'/>
+    </disk>`, diskDriverType, xmlVM.DiskPath)
 	} else {
-		// BIOS 模式
-		osSection = fmt.Sprintf(`<os>
-		<type arch='x86_64' machine='%s'>hvm</type>
-    %s
-  </os>`, machineType,
-			func() string {
-				if xmlVM.BootFromDisk {
-					return `<boot dev='hd'/>
-    <boot dev='cdrom'/>`
-				}
-				return `<boot dev='cdrom'/>
-    <boot dev='hd'/>`
-			}(),
-		)
+		diskXML = fmt.Sprintf(`
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='%s' io='native' cache='none' discard='unmap'/>
+      <source file='%s'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>`, diskDriverType, xmlVM.DiskPath)
 	}
 
+	// CDROM XML
+	var cdromAddressXML string
+	if diskBus == "sata" {
+		cdromAddressXML = `
+      <address type='drive' controller='0' bus='0' target='0' unit='1'/>`
+	}
 	var cdromXML string
-	if xmlVM.ISO != "" && !xmlVM.BootFromDisk {
+	if showCDROM && xmlVM.ISO != "" {
 		cdromXML = fmt.Sprintf(`
     <disk type='file' device='cdrom'>
       <driver name='qemu' type='raw'/>
       <source file='%s'/>
-      <target dev='hda' bus='sata'/>
-      <readonly/>
-    </disk>`, xmlVM.ISO)
-	} else {
-		cdromXML = `
+      <target dev='sdb' bus='sata'/>
+      <readonly/>%s
+    </disk>`, xmlVM.ISO, cdromAddressXML)
+	} else if showCDROM {
+		cdromXML = fmt.Sprintf(`
     <disk type='file' device='cdrom'>
       <driver name='qemu' type='raw'/>
-      <target dev='hda' bus='sata'/>
-      <readonly/>
-    </disk>`
+      <target dev='sdb' bus='sata'/>
+      <readonly/>%s
+    </disk>`, cdromAddressXML)
 	}
 
+	// Serial Console XML
+	var serialXML string
+	if addSerial {
+		serialXML = `
+    <serial type='pty'>
+      <target type='isa-serial' port='0'/>
+    </serial>
+    <console type='pty'>
+      <target type='serial' port='0'/>
+    </console>`
+	}
+
+	// Video XML
+	var videoXML string
+	if videoModel == "virtio" {
+		videoXML = `
+    <video>
+      <model type='virtio' heads='1' primary='yes'>
+        <!-- <acceleration accel3d='yes'/> -->
+        <resolution x='1920' y='1080'/>
+      </model>
+    </video>`
+	} else {
+		videoXML = fmt.Sprintf(`
+    <video>
+      <model type='%s' heads='1' primary='yes'/>
+    </video>`, videoModel)
+	}
+
+	// 启动顺序
+	var bootOrder string
+	if xmlVM.BootFromDisk {
+		bootOrder = `<boot dev='hd'/>
+    <boot dev='cdrom'/>`
+	} else {
+		bootOrder = `<boot dev='cdrom'/>
+    <boot dev='hd'/>`
+	}
+
+	// OS Section
+	var osSection string
+	if xmlVM.Firmware == "uefi" {
+		ovmfCodeFile := "/usr/share/OVMF/OVMF_CODE_4M.fd"
+		ovmfVarsFile := "/usr/share/OVMF/OVMF_VARS_4M.fd"
+		if isWindows {
+			ovmfCodeFile = "/usr/share/OVMF/OVMF_CODE_4M.ms.fd"
+			ovmfVarsFile = "/usr/share/OVMF/OVMF_VARS_4M.ms.fd"
+		}
+		osSection = fmt.Sprintf(`<os>
+    <type arch='x86_64' machine='%s'>hvm</type>
+    <loader readonly='yes' type='pflash'>%s</loader>
+    <nvram template='%s'/>
+    %s
+  </os>`, machineType, ovmfCodeFile, ovmfVarsFile, bootOrder)
+	} else {
+		osSection = fmt.Sprintf(`<os>
+    <type arch='x86_64' machine='%s'>hvm</type>
+    %s
+  </os>`, machineType, bootOrder)
+	}
+
+	// Features
 	var featuresXML string
 	if xmlVM.Firmware == "uefi" {
 		featuresXML = `
@@ -353,19 +454,6 @@ func generateDomainXML(vm *model.VM) string {
 	cpuModeXML := `
   <cpu mode='host-passthrough' check='none'/>`
 
-	var videoXML string
-	if xmlVM.BootFromDisk {
-		videoXML = `
-    <video>
-      <model type='qxl' heads='1' primary='yes'/>
-    </video>`
-	} else {
-		videoXML = `
-    <video>
-      <model type='vga' heads='1' primary='yes'/>
-    </video>`
-	}
-
 	return fmt.Sprintf(`
 <domain type='kvm'>
   <name>%s</name>
@@ -375,11 +463,7 @@ func generateDomainXML(vm *model.VM) string {
   <vcpu placement='static'>%d</vcpu>%s
   %s%s
   <devices>
-    <disk type='file' device='disk'>
-      <driver name='qemu' type='%s' io='native' cache='none'/>
-      <source file='%s'/>
-      <target dev='vda' bus='virtio'/>
-    </disk>
+    %s
     %s
     %s
     %s
@@ -388,12 +472,7 @@ func generateDomainXML(vm *model.VM) string {
     </graphics>
     <input type='mouse' bus='ps2'/>
     <input type='keyboard' bus='ps2'/>
-    <serial type='pty'>
-      <target type='isa-serial' port='0'/>
-    </serial>
-    <console type='pty'>
-      <target type='serial' port='0'/>
-    </console>
+    %s
   </devices>
 </domain>`,
 		xmlVM.Name,
@@ -404,11 +483,11 @@ func generateDomainXML(vm *model.VM) string {
 		cpuModeXML,
 		osSection,
 		featuresXML,
-		diskDriverType,
-		xmlVM.DiskPath,
+		diskXML,
 		cdromXML,
 		interfaceXML,
 		videoXML,
+		serialXML,
 	)
 }
 

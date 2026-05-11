@@ -31,9 +31,6 @@ type OS struct {
 	Category          string `json:"category"`
 	Size              string `json:"size"`
 	DownloadURL       string `json:"downloadURL"`
-	MachineType       string `json:"machineType"`
-	DiskType          string `json:"diskType"`
-	NICModel          string `json:"nicModel"`
 	RecommendedVCPU   int    `json:"recommendedVcpu"`
 	RecommendedMemory int    `json:"recommendedMemory"`
 	MinMemory         int    `json:"minMemory"`
