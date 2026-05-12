@@ -1,6 +1,7 @@
 package iso
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,20 +14,18 @@ import (
 )
 
 var (
-	downloadingISOs  = make(map[string]bool)
-	downloadProgress = make(map[string]int)
-	mu               sync.Mutex
+	downloadingISOs       = make(map[string]bool)
+	downloadProgress      = make(map[string]float64)
+	lastPublishedProgress = make(map[string]float64)
+	mu                    sync.Mutex
 )
 
 type ISOManager struct {
-	downloader *Downloader
 }
 
 func NewISOManager() *ISOManager {
 	cleanupStaleTempFiles()
-	return &ISOManager{
-		downloader: &Downloader{},
-	}
+	return &ISOManager{}
 }
 
 func cleanupStaleTempFiles() {
@@ -77,14 +76,19 @@ func (m *ISOManager) GetAllISOs() []model.OSInfo {
 	return result
 }
 
-func (m *ISOManager) DownloadISO(isoID string, progressCallback func(int)) error {
+func (m *ISOManager) DownloadISO(isoID string, progressCallback func(float64)) error {
+	if ISOExists(isoID) {
+		return common.ErrISOAlreadyDownloaded
+	}
+
 	mu.Lock()
 	if downloadingISOs[isoID] {
 		mu.Unlock()
-		return nil
+		return common.ErrISODownloading
 	}
 	downloadingISOs[isoID] = true
-	downloadProgress[isoID] = 0
+	downloadProgress[isoID] = 0.0
+	lastPublishedProgress[isoID] = 0
 	mu.Unlock()
 
 	defer func() {
@@ -93,20 +97,27 @@ func (m *ISOManager) DownloadISO(isoID string, progressCallback func(int)) error
 		mu.Unlock()
 	}()
 
-	internalCallback := func(progress int) {
+	internalCallback := func(percent, downloadedBytes float64) {
+		percent = math.Round(percent*100) / 100
 		mu.Lock()
-		downloadProgress[isoID] = progress
+		downloadProgress[isoID] = percent
+		lastPub := lastPublishedProgress[isoID]
+		shouldPublish := percent < 0 || percent > lastPub
+		if shouldPublish {
+			lastPublishedProgress[isoID] = percent
+		}
 		mu.Unlock()
 		if progressCallback != nil {
-			progressCallback(progress)
+			progressCallback(percent)
 		}
-		if progress >= 0 {
-			PublishProgressEvent(isoID, progress)
+		if percent >= 0 && shouldPublish {
+			PublishProgressEvent(isoID, percent, downloadedBytes)
 		}
 	}
 
-	m.downloader.ProgressCallback = internalCallback
-	err := m.downloader.DownloadISO(isoID)
+	downloader := &Downloader{}
+	downloader.ProgressCallback = internalCallback
+	err := downloader.DownloadISO(isoID)
 	if err != nil {
 		PublishFailedEvent(isoID, err.Error())
 		return err
@@ -121,7 +132,7 @@ func (m *ISOManager) IsDownloading(isoID string) bool {
 	return downloadingISOs[isoID]
 }
 
-func (m *ISOManager) GetDownloadProgress(isoID string) int {
+func (m *ISOManager) GetDownloadProgress(isoID string) float64 {
 	mu.Lock()
 	defer mu.Unlock()
 	return downloadProgress[isoID]

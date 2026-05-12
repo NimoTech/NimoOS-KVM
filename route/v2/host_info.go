@@ -26,6 +26,9 @@ type HostInfo struct {
 	AvailableMemoryMB int      `json:"availableMemoryMB"`
 	AvailableDiskGB   int      `json:"availableDiskGB"`
 	NetworkInterfaces []string `json:"networkInterfaces"`
+	DefaultVCPU       int      `json:"defaultVcpu"`
+	DefaultMemory     int      `json:"defaultMemory"`
+	DefaultDiskSize   int      `json:"defaultDiskSize"`
 }
 
 func (r *HostInfoRoutes) GetHostInfo(c echo.Context) error {
@@ -34,6 +37,9 @@ func (r *HostInfoRoutes) GetHostInfo(c echo.Context) error {
 		AvailableMemoryMB: getAvailableMemoryMB(),
 		AvailableDiskGB:   getAvailableDiskGB(),
 		NetworkInterfaces: getBridgeInterfaces(),
+		DefaultVCPU:       config.DefaultVCPU,
+		DefaultMemory:     config.DefaultMemory,
+		DefaultDiskSize:   config.DefaultDiskSize,
 	}
 	return c.JSON(http.StatusOK, common.SuccessResponse(info))
 }

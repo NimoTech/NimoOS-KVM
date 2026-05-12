@@ -62,7 +62,7 @@ func StopDomain(domain *libvirt.Domain) error {
 }
 
 func RestartDomain(domain *libvirt.Domain) error {
-	if err := domain.Destroy(); err != nil {
+	if err := StopDomain(domain); err != nil {
 		return err
 	}
 	return domain.Create()
@@ -448,7 +448,17 @@ func generateDomainXML(vm *model.VM) string {
 		featuresXML = `
   <features>
     <acpi/>
+    <smm state='on'/>
   </features>`
+	}
+
+	// TPM (Windows 11 requires TPM 2.0)
+	var tpmXML string
+	if isWindows {
+		tpmXML = `
+    <tpm model='tpm-tis'>
+      <backend type='emulator' version='2.0'/>
+    </tpm>`
 	}
 
 	cpuModeXML := `
@@ -473,6 +483,7 @@ func generateDomainXML(vm *model.VM) string {
     <input type='mouse' bus='ps2'/>
     <input type='keyboard' bus='ps2'/>
     %s
+    %s
   </devices>
 </domain>`,
 		xmlVM.Name,
@@ -488,6 +499,7 @@ func generateDomainXML(vm *model.VM) string {
 		interfaceXML,
 		videoXML,
 		serialXML,
+		tpmXML,
 	)
 }
 
@@ -531,8 +543,10 @@ func IsDomainNotFound(err error) bool {
 	if err == nil {
 		return false
 	}
-	_, ok := err.(libvirt.Error)
-	return ok
+	if libvirtErr, ok := err.(libvirt.Error); ok {
+		return libvirtErr.Code == libvirt.ERR_NO_DOMAIN
+	}
+	return false
 }
 
 func DomainExists(name string) (bool, error) {
@@ -597,4 +611,27 @@ func SetDomainAutostart(uuid string, autostart bool) error {
 	defer domain.Free()
 
 	return domain.SetAutostart(autostart)
+}
+
+type DomainLifecycleCallback func(domainUUID string, event int, detail int)
+
+func RegisterDomainEventCallback(callback DomainLifecycleCallback) (int, error) {
+	conn, err := GetConnection()
+	if err != nil {
+		return -1, err
+	}
+
+	cb := func(c *libvirt.Connect, d *libvirt.Domain, event *libvirt.DomainEventLifecycle) {
+		uuidStr, err := d.GetUUIDString()
+		if err != nil || uuidStr == "" {
+			return
+		}
+		callback(uuidStr, int(event.Event), event.Detail)
+	}
+
+	regID, err := conn.DomainEventLifecycleRegister(nil, cb)
+	if err != nil {
+		return -1, fmt.Errorf("failed to register domain lifecycle event: %w", err)
+	}
+	return regID, nil
 }

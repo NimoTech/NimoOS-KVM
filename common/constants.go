@@ -3,19 +3,38 @@ package common
 import "github.com/NimoTech/NimoOS-KVM/codegen/message_bus"
 
 const (
-	Version           = "0.1.0"
+	Version            = "0.1.0"
 	ServiceName       = "kvm"
 	DefaultStoragePath = "/DATA/KVM"
 	DefaultNetworkBridge = "virbr0"
 	DefaultVCPU = 1
 	DefaultMemory = 1024
 	DefaultDiskSize = 10
+
+	// VM Events
+	EventVMCreated          = ServiceName + ":vm_created"
+	EventVMDeleted          = ServiceName + ":vm_deleted"
+	EventVMStarted          = ServiceName + ":vm_started"
+	EventVMStopped          = ServiceName + ":vm_stopped"
+	EventVMPaused           = ServiceName + ":vm_paused"
+	EventVMResumed          = ServiceName + ":vm_resumed"
+	EventVMAutostartChanged = ServiceName + ":vm_autostart_changed"
+
+	// ISO Events
+	EventISODownloadProgress = ServiceName + ":iso_download_progress"
+	EventISODownloadComplete = ServiceName + ":iso_download_complete"
+	EventISODownloadFailed   = ServiceName + ":iso_download_failed"
+
+	// Snapshot Events
+	EventSnapshotCreated = ServiceName + ":snapshot_created"
+	EventSnapshotDeleted = ServiceName + ":snapshot_deleted"
+	EventSnapshotRestored = ServiceName + ":snapshot_restored"
 )
 
 var EventTypes = map[string]map[string]message_bus.EventType{
 	"vm": {
 		"create": {
-			Name:     ServiceName + ":vm_created",
+			Name:     EventVMCreated,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "vm_id"},
@@ -24,7 +43,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 			},
 		},
 		"start": {
-			Name:     ServiceName + ":vm_started",
+			Name:     EventVMStarted,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "vm_id"},
@@ -32,7 +51,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 			},
 		},
 		"stop": {
-			Name:     ServiceName + ":vm_stopped",
+			Name:     EventVMStopped,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "vm_id"},
@@ -40,7 +59,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 			},
 		},
 		"pause": {
-			Name:     ServiceName + ":vm_paused",
+			Name:     EventVMPaused,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "vm_id"},
@@ -49,7 +68,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 			},
 		},
 		"resume": {
-			Name:     ServiceName + ":vm_resumed",
+			Name:     EventVMResumed,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "vm_id"},
@@ -58,7 +77,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 			},
 		},
 		"delete": {
-			Name:     ServiceName + ":vm_deleted",
+			Name:     EventVMDeleted,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "vm_id"},
@@ -67,7 +86,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 	},
 	"iso": {
 		"download_progress": {
-			Name:     ServiceName + ":iso_download_progress",
+			Name:     EventISODownloadProgress,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "iso_id"},
@@ -76,7 +95,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 			},
 		},
 		"download_complete": {
-			Name:     ServiceName + ":iso_download_complete",
+			Name:     EventISODownloadComplete,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "iso_id"},
@@ -84,7 +103,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 			},
 		},
 		"download_failed": {
-			Name:     ServiceName + ":iso_download_failed",
+			Name:     EventISODownloadFailed,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "iso_id"},
@@ -95,7 +114,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 	},
 	"snapshot": {
 		"create": {
-			Name:     ServiceName + ":snapshot_created",
+			Name:     EventSnapshotCreated,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "vm_id"},
@@ -104,7 +123,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 			},
 		},
 		"delete": {
-			Name:     ServiceName + ":snapshot_deleted",
+			Name:     EventSnapshotDeleted,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "vm_id"},
@@ -112,7 +131,7 @@ var EventTypes = map[string]map[string]message_bus.EventType{
 			},
 		},
 		"restore": {
-			Name:     ServiceName + ":snapshot_restored",
+			Name:     EventSnapshotRestored,
 			SourceID: ServiceName,
 			PropertyTypeList: []message_bus.PropertyType{
 				{Name: "vm_id"},

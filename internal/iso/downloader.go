@@ -68,7 +68,7 @@ func parseSize(size string) int64 {
 }
 
 type Downloader struct {
-	ProgressCallback func(progress int)
+	ProgressCallback func(percent, downloadedBytes float64)
 }
 
 func (d *Downloader) DownloadISO(isoID string) error {
@@ -150,7 +150,6 @@ func (d *Downloader) DownloadISO(isoID string) error {
 
 	buf := make([]byte, 1024*1024)
 	totalDownloaded := int64(0)
-	lastReported := -1
 
 	for {
 		n, err := resp.Body.Read(buf)
@@ -168,21 +167,18 @@ func (d *Downloader) DownloadISO(isoID string) error {
 		}
 
 		totalDownloaded += int64(n)
+		downloadedBytes := float64(totalDownloaded)
 
 		if contentLength > 0 {
-			progress := int((totalDownloaded * 100) / contentLength)
-			if progress > 99 {
-				progress = 99
+			progress := float64(totalDownloaded) / float64(contentLength) * 100.0
+			if progress > 99.99 {
+				progress = 99.99
 			}
-			if progress != lastReported && d.ProgressCallback != nil {
-				lastReported = progress
-				d.ProgressCallback(progress)
+			if d.ProgressCallback != nil {
+				d.ProgressCallback(progress, downloadedBytes)
 			}
 		} else if d.ProgressCallback != nil {
-			if lastReported == -1 {
-				lastReported = 0
-				d.ProgressCallback(-1) // 表示未知进度
-			}
+			d.ProgressCallback(-1, downloadedBytes)
 		}
 	}
 
@@ -211,7 +207,7 @@ func (d *Downloader) DownloadISO(isoID string) error {
 	}
 
 	if d.ProgressCallback != nil {
-		d.ProgressCallback(100)
+		d.ProgressCallback(100.0, float64(totalDownloaded))
 	}
 
 	return nil

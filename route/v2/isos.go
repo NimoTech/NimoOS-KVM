@@ -1,12 +1,13 @@
 package v2
 
 import (
-	"fmt"
 	"net/http"
 
+	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"github.com/NimoTech/NimoOS-KVM/common"
 	"github.com/NimoTech/NimoOS-KVM/service"
 	"github.com/labstack/echo/v4"
+	"go.uber.org/zap"
 )
 
 type ISORoutes struct{}
@@ -43,7 +44,11 @@ func (r *ISORoutes) DownloadISO(c echo.Context) error {
 
 	go func() {
 		if err := service.MyService.ISO().DownloadISO(req.ID, nil); err != nil {
-			fmt.Printf("[ISO Download] failed for %s: %v\n", req.ID, err)
+			if err == common.ErrISOAlreadyDownloaded || err == common.ErrISODownloading {
+				logger.Info("ISO download skipped", zap.String("id", req.ID), zap.Error(err))
+			} else {
+				logger.Error("ISO download failed", zap.String("id", req.ID), zap.Error(err))
+			}
 		}
 	}()
 

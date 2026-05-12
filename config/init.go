@@ -15,7 +15,6 @@ func Init() {
 	viper.SetConfigName("nimoos-kvm.conf")
 	viper.SetConfigType("ini")
 	viper.AddConfigPath(constants.DefaultConfigPath)
-	viper.AddConfigPath(".")
 
 	viper.SetDefault("kvm.port", 8080)
 	viper.SetDefault("kvm.libvirt_uri", "qemu:///system")

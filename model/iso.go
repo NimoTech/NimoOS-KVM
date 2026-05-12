@@ -12,7 +12,7 @@ type ISO struct {
 	Size      string    `json:"size"`
 	Path      string    `json:"path"`
 	Status    string    `json:"status"`
-	Progress  int       `json:"progress"`
+	Progress  float64   `json:"progress"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
@@ -38,18 +38,18 @@ type OS struct {
 }
 
 type OSInfo struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Version           string `json:"version"`
-	Category          string `json:"category"`
-	Size              string `json:"size"`
-	Status            string `json:"status"`
-	Progress          int    `json:"progress"`
-	Path              string `json:"path,omitempty"`
-	RecommendedVCPU   int    `json:"recommendedVcpu"`
-	RecommendedMemory int    `json:"recommendedMemory"`
-	MinMemory         int    `json:"minMemory"`
-	MinDisk           int    `json:"minDisk"`
+	ID                string  `json:"id"`
+	Name              string  `json:"name"`
+	Version           string  `json:"version"`
+	Category          string  `json:"category"`
+	Size              string  `json:"size"`
+	Status            string  `json:"status"`
+	Progress          float64 `json:"progress"`
+	Path              string  `json:"path,omitempty"`
+	RecommendedVCPU   int     `json:"recommendedVcpu"`
+	RecommendedMemory int     `json:"recommendedMemory"`
+	MinMemory         int     `json:"minMemory"`
+	MinDisk           int     `json:"minDisk"`
 }
 
 var OSList []OS

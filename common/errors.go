@@ -20,14 +20,16 @@ func (e *VMError) Unwrap() error {
 }
 
 var (
-	ErrVMNotFound        = &VMError{Code: "VM_NOT_FOUND", Message: "VM not found"}
-	ErrInvalidVMName     = &VMError{Code: "INVALID_VM_NAME", Message: "VM name cannot be empty"}
-	ErrInvalidVCPU       = &VMError{Code: "INVALID_VCPU", Message: "vCPU count must be between 1 and 32"}
-	ErrInvalidMemory     = &VMError{Code: "INVALID_MEMORY", Message: "memory must be at least 256 MB"}
-	ErrInvalidDisk       = &VMError{Code: "INVALID_DISK", Message: "disk size must be at least 8 GB"}
-	ErrInvalidISO        = &VMError{Code: "INVALID_ISO", Message: "invalid ISO"}
-	ErrISOFileNotFound   = &VMError{Code: "ISO_FILE_NOT_FOUND", Message: "ISO file not found"}
-	ErrDiskCreationFailed = &VMError{Code: "DISK_CREATION_FAILED", Message: "failed to create disk"}
+	ErrVMNotFound           = &VMError{Code: "VM_NOT_FOUND", Message: "VM not found"}
+	ErrInvalidVMName        = &VMError{Code: "INVALID_VM_NAME", Message: "VM name cannot be empty"}
+	ErrInvalidVCPU          = &VMError{Code: "INVALID_VCPU", Message: "vCPU count must be between 1 and 32"}
+	ErrInvalidMemory        = &VMError{Code: "INVALID_MEMORY", Message: "memory must be at least 256 MB"}
+	ErrInvalidDisk          = &VMError{Code: "INVALID_DISK", Message: "disk size must be at least 8 GB"}
+	ErrInvalidISO           = &VMError{Code: "INVALID_ISO", Message: "invalid ISO"}
+	ErrISOFileNotFound      = &VMError{Code: "ISO_FILE_NOT_FOUND", Message: "ISO file not found"}
+	ErrISOAlreadyDownloaded = &VMError{Code: "ISO_ALREADY_DOWNLOADED", Message: "ISO already downloaded"}
+	ErrISODownloading       = &VMError{Code: "ISO_DOWNLOADING", Message: "ISO is already downloading"}
+	ErrDiskCreationFailed   = &VMError{Code: "DISK_CREATION_FAILED", Message: "failed to create disk"}
 	ErrDomainCreationFailed = &VMError{Code: "DOMAIN_CREATION_FAILED", Message: "failed to create domain"}
 )
 

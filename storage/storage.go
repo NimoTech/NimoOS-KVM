@@ -26,11 +26,15 @@ func SaveVMs(vms []model.VM) error {
 	defer mu.Unlock()
 
 	filePath := filepath.Join(storagePath, "vms.json")
+	tmpPath := filePath + ".tmp"
 	data, err := json.MarshalIndent(vms, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filePath, data, 0644)
+	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, filePath)
 }
 
 func LoadVMs() ([]model.VM, error) {

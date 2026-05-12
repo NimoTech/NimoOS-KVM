@@ -15,6 +15,7 @@ import (
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/NimoTech/NimoOS-KVM/storage"
 	"github.com/google/uuid"
+	libvirtapi "github.com/libvirt/libvirt-go"
 	"go.uber.org/zap"
 )
 
@@ -30,15 +31,93 @@ func NewVMService() *VMService {
 	service.loadVMs()
 	service.ensureBridgesExist()
 	_ = service.RefreshVMStates()
-	go service.StartPeriodicSync()
+	service.startEventDrivenSync()
 	return service
 }
 
-func (s *VMService) StartPeriodicSync() {
-	ticker := time.NewTicker(5 * time.Second)
+func (s *VMService) startEventDrivenSync() {
+	cb := func(domainUUID string, event int, detail int) {
+		s.handleDomainLifecycleEvent(domainUUID, event, detail)
+	}
+	if _, err := libvirt.RegisterDomainEventCallback(cb); err != nil {
+		logger.Error("Failed to register domain lifecycle event callback, falling back to polling", zap.Error(err))
+		go s.startPollingSync(15 * time.Second)
+		return
+	}
+	logger.Info("Domain lifecycle event callback registered, starting safety net polling")
+	go s.startPollingSync(300 * time.Second)
+}
+
+func (s *VMService) startPollingSync(interval time.Duration) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for range ticker.C {
 		_ = s.RefreshVMStates()
+	}
+}
+
+func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, detail int) {
+	s.mu.Lock()
+
+	var vmID string
+	var vm *model.VM
+	for id, v := range s.vms {
+		if v.UUID == domainUUID {
+			vmID = id
+			vm = v
+			break
+		}
+	}
+
+	if vm == nil {
+		s.mu.Unlock()
+		return
+	}
+
+	var newState string
+	var eventType string
+	changed := false
+	name := ""
+
+	switch libvirtapi.DomainEventType(event) {
+	case libvirtapi.DOMAIN_EVENT_STARTED:
+		newState = "running"
+		eventType = common.EventVMStarted
+		changed = true
+	case libvirtapi.DOMAIN_EVENT_STOPPED:
+		newState = "stopped"
+		eventType = common.EventVMStopped
+		changed = true
+	case libvirtapi.DOMAIN_EVENT_SUSPENDED:
+		newState = "paused"
+		eventType = common.EventVMPaused
+		changed = true
+	case libvirtapi.DOMAIN_EVENT_RESUMED:
+		newState = "running"
+		eventType = common.EventVMResumed
+		changed = true
+	}
+
+	if changed {
+		vm.State = newState
+		name = vm.Name
+		if newState == "running" {
+			vncPort, wsPort, _ := libvirt.GetDomainGraphicsPortsByName(name)
+			vm.VNCPort = vncPort
+			vm.VNCWebsocketPort = wsPort
+		} else {
+			vm.VNCPort = 0
+			vm.VNCWebsocketPort = 0
+		}
+	}
+
+	s.mu.Unlock()
+
+	if changed {
+		if err := s.saveVMs(); err != nil {
+			logger.Error("Failed to save VM state after lifecycle event", zap.String("vmID", vmID), zap.Error(err))
+		}
+		go PublishVMEvent(eventType, vmID, name, newState)
 	}
 }
 
@@ -91,16 +170,19 @@ func (s *VMService) saveVMs() error {
 func (s *VMService) ListVMs() ([]model.VM, error) {
 	s.mu.Lock()
 
-	result := make([]model.VM, 0)
+	result := make([]model.VM, 0, len(s.vms))
 	for _, vm := range s.vms {
-		vmCopy := *vm
-		vmCopy.DiskUsedPercent = libvirt.GetDiskUsagePercent(vmCopy.DiskPath, vmCopy.Disk)
-		result = append(result, vmCopy)
+		result = append(result, *vm)
 	}
 
 	s.mu.Unlock()
 
 	sortVMsByCreatedAt(result)
+
+	for i := range result {
+		result[i].DiskUsedPercent = libvirt.GetDiskUsagePercent(result[i].DiskPath, result[i].Disk)
+	}
+
 	return result, nil
 }
 
@@ -211,10 +293,19 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 	newVM.NetworkMode = vm.NetworkMode
 	newVM.Firmware = vm.Firmware
 
-	logger.Info("Creating domain", zap.String("name", newVM.Name), zap.String("uuid", newVM.UUID))
+	s.AddVM(newVM)
+	if err := s.saveVMs(); err != nil {
+		logger.Error("Failed to save VM state before domain create", zap.String("vmID", vmID), zap.Error(err))
+		return nil, common.NewVMError("STATE_SAVE_FAILED", "failed to save VM state", err)
+	}
+	logger.Info("VM state saved, creating domain", zap.String("name", newVM.Name), zap.String("uuid", newVM.UUID))
 
 	if err := libvirt.CreateDomain(newVM); err != nil {
 		logger.Error("Failed to create domain", zap.String("name", newVM.Name), zap.Error(err))
+		s.mu.Lock()
+		delete(s.vms, vmID)
+		s.mu.Unlock()
+		_ = s.saveVMs()
 		if cleanupErr := libvirt.DeleteDisk(diskPath); cleanupErr != nil {
 			logger.Error("Failed to cleanup disk after domain creation failed", zap.String("path", diskPath), zap.Error(cleanupErr))
 		}
@@ -222,15 +313,8 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 	}
 	logger.Info("Domain created successfully", zap.String("name", newVM.Name), zap.String("uuid", newVM.UUID))
 
-	s.AddVM(newVM)
-	logger.Info("VM added to cache successfully", zap.String("vmID", vmID))
-	if err := s.saveVMs(); err != nil {
-		logger.Error("Failed to save VM state", zap.String("vmID", vmID), zap.Error(err))
-		return nil, common.NewVMError("STATE_SAVE_FAILED", "failed to save VM state", err)
-	}
-
 	logger.Info("Publishing event", zap.String("vmID", vmID))
-	go PublishVMEvent(common.ServiceName+":vm_created", vmID, newVM.Name, newVM.State)
+	go PublishVMEvent(common.EventVMCreated, vmID, newVM.Name, newVM.State)
 
 	logger.Info("VM creation completed successfully", zap.String("vmID", vmID), zap.String("name", newVM.Name))
 	return newVM, nil
@@ -259,7 +343,7 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 	if vm.Memory > 0 {
 		existingVM.Memory = vm.Memory
 	}
-	if vm.ISO != "" || vm.ISO == "" {
+	if vm.ISO != "" {
 		existingVM.ISO = vm.ISO
 	}
 	if vm.NetworkMode != "" {
@@ -307,6 +391,7 @@ func (s *VMService) DeleteVM(id string) error {
 	}
 	vmUUID := vm.UUID
 	vmDiskPath := vm.DiskPath
+	vmName := vm.Name
 	s.mu.Unlock()
 
 	if err := libvirt.DeleteDomainByUUID(vmUUID); err != nil && !libvirt.IsDomainNotFound(err) {
@@ -325,7 +410,7 @@ func (s *VMService) DeleteVM(id string) error {
 		return err
 	}
 
-	go PublishVMEvent(common.ServiceName+":vm_deleted", id, "", "")
+	go PublishVMEvent(common.EventVMDeleted, id, vmName, "")
 
 	return nil
 }
@@ -362,7 +447,7 @@ func (s *VMService) StartVM(id string) error {
 		return err
 	}
 
-	go PublishVMEvent(common.ServiceName+":vm_started", id, name, "")
+	go PublishVMEvent(common.EventVMStarted, id, name, "running")
 
 	return nil
 }
@@ -394,7 +479,7 @@ func (s *VMService) StopVM(id string) error {
 		return err
 	}
 
-	go PublishVMEvent(common.ServiceName+":vm_stopped", id, name, "")
+	go PublishVMEvent(common.EventVMStopped, id, name, "stopped")
 
 	return nil
 }
@@ -405,9 +490,12 @@ func (s *VMService) RestartVM(id string) error {
 
 func (s *VMService) RestartVMWithForce(id string, force bool) error {
 	if err := s.StopVM(id); err != nil {
-		return err
+		return fmt.Errorf("failed to stop VM for restart: %w", err)
 	}
-	return s.StartVM(id)
+	if err := s.StartVM(id); err != nil {
+		return fmt.Errorf("VM has been stopped but failed to start: %w", err)
+	}
+	return nil
 }
 
 func (s *VMService) PauseVM(id string) error {
@@ -437,7 +525,7 @@ func (s *VMService) PauseVM(id string) error {
 		return err
 	}
 
-	go PublishVMEvent(common.ServiceName+":vm_paused", id, name, "paused")
+	go PublishVMEvent(common.EventVMPaused, id, name, "paused")
 
 	return nil
 }
@@ -469,7 +557,7 @@ func (s *VMService) ResumeVM(id string) error {
 		return err
 	}
 
-	go PublishVMEvent(common.ServiceName+":vm_resumed", id, name, "running")
+	go PublishVMEvent(common.EventVMResumed, id, name, "running")
 
 	return nil
 }
@@ -484,6 +572,8 @@ func (s *VMService) GetVMVNCInfo(id string) (*model.VM, error) {
 	}
 
 	if vm.State != "running" {
+		vm.VNCPort = 0
+		vm.VNCWebsocketPort = 0
 		return vm, nil
 	}
 
@@ -507,6 +597,12 @@ func (s *VMService) RefreshVMStates() error {
 
 	libvirtUUIDs := make(map[string]bool, len(domains))
 
+	// 保存旧状态
+	oldStates := make(map[string]string, len(s.vms))
+	for id, vm := range s.vms {
+		oldStates[id] = vm.State
+	}
+
 	for _, dom := range domains {
 		uuidStr, _ := dom.GetUUIDString()
 		if uuidStr == "" {
@@ -522,16 +618,54 @@ func (s *VMService) RefreshVMStates() error {
 	}
 
 	deletedIDs := make([]string, 0)
+	deletedNames := make(map[string]string)
 	for id, vm := range s.vms {
 		if !libvirtUUIDs[vm.UUID] {
+			deletedNames[id] = vm.Name
 			delete(s.vms, id)
 			deletedIDs = append(deletedIDs, id)
 		}
 	}
 
+	// 收集状态变化
+	stateChanges := make(map[string]string, len(s.vms))
+	for id, vm := range s.vms {
+		oldState, exists := oldStates[id]
+		if exists && oldState != vm.State {
+			stateChanges[id] = vm.State
+		}
+	}
+
 	s.mu.Unlock()
 
-	if len(deletedIDs) > 0 {
+	// 发送状态变化事件
+	for id, newState := range stateChanges {
+		s.mu.Lock()
+		vm := s.vms[id]
+		s.mu.Unlock()
+		if vm == nil {
+			continue
+		}
+
+		var eventType string
+		switch newState {
+		case "running":
+			eventType = common.EventVMStarted
+		case "stopped":
+			eventType = common.EventVMStopped
+		case "paused":
+			eventType = common.EventVMPaused
+		default:
+			eventType = common.EventVMResumed
+		}
+		go PublishVMEvent(eventType, id, vm.Name, newState)
+	}
+
+	for _, id := range deletedIDs {
+		go PublishVMEvent(common.EventVMDeleted, id, deletedNames[id], "")
+	}
+
+	if len(deletedIDs) > 0 || len(stateChanges) > 0 {
 		_ = s.saveVMs()
 	}
 
@@ -569,7 +703,7 @@ func (s *VMService) SetAutostart(id string, autostart bool) error {
 		return err
 	}
 
-	go PublishVMEvent(common.ServiceName+":vm_autostart_changed", id, "", "")
+	go PublishVMEvent(common.EventVMAutostartChanged, id, vm.Name, fmt.Sprintf("%t", autostart))
 
 	return nil
 }
