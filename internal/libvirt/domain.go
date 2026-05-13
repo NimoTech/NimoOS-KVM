@@ -292,12 +292,12 @@ func generateDomainXML(vm *model.VM) string {
 		if stage == "iso" {
 			diskBus = "sata"
 			nicModel = "e1000e"
-			videoModel = "vga"
+			videoModel = "qxl"
 			addSerial = false
 			showCDROM = true
 		} else {
-			diskBus = "virtio"
-			nicModel = "virtio"
+			diskBus = "sata"
+			nicModel = "e1000e"
 			videoModel = "qxl"
 			addSerial = false
 			showCDROM = false
@@ -307,7 +307,11 @@ func generateDomainXML(vm *model.VM) string {
 		if stage == "iso" {
 			diskBus = "virtio"
 			nicModel = "virtio"
-			videoModel = "vga"
+			if xmlVM.Firmware == "uefi" {
+				videoModel = "vga"
+			} else {
+				videoModel = "virtio"
+			}
 			addSerial = true
 			showCDROM = true
 		} else {
@@ -319,23 +323,27 @@ func generateDomainXML(vm *model.VM) string {
 		}
 	}
 
-	// 网络接口 XML（始终使用 vhost 队列）
+	// 网络接口 XML（virtio 支持 vhost 多队列，e1000e 不支持）
+	queueCount := min(xmlVM.VCPU, 4)
+	driverXML := ""
+	if nicModel == "virtio" {
+		driverXML = fmt.Sprintf(`
+      <driver name='vhost' queues='%d'/>`, queueCount)
+	}
 	var interfaceXML string
 	switch xmlVM.NetworkMode {
 	case model.NetworkModeNAT, "":
 		interfaceXML = fmt.Sprintf(`
     <interface type='network'>
       <source network='default'/>
-      <model type='%s' />
-      <driver name='vhost' queues='%d'/>
-    </interface>`, nicModel, xmlVM.VCPU)
+      <model type='%s' />%s
+    </interface>`, nicModel, driverXML)
 	default:
 		interfaceXML = fmt.Sprintf(`
     <interface type='bridge'>
       <source bridge='%s'/>
-      <model type='%s' />
-      <driver name='vhost' queues='%d'/>
-    </interface>`, xmlVM.NetworkInterface, nicModel, xmlVM.VCPU)
+      <model type='%s' />%s
+    </interface>`, xmlVM.NetworkInterface, nicModel, driverXML)
 	}
 
 	// 磁盘 XML
@@ -399,7 +407,13 @@ func generateDomainXML(vm *model.VM) string {
 		videoXML = `
     <video>
       <model type='virtio' heads='1' primary='yes'>
-        <!-- <acceleration accel3d='yes'/> -->
+        <resolution x='1920' y='1080'/>
+      </model>
+    </video>`
+	} else if videoModel == "qxl" {
+		videoXML = `
+    <video>
+      <model type='qxl' heads='1' primary='yes' ram='65536' vram='65536' vgamem='16384'>
         <resolution x='1920' y='1080'/>
       </model>
     </video>`
@@ -464,6 +478,23 @@ func generateDomainXML(vm *model.VM) string {
 	cpuModeXML := `
   <cpu mode='host-passthrough' check='none'/>`
 
+	// 输入设备
+	var inputXML string
+	if isWindows {
+		inputXML = `
+    <input type='tablet' bus='usb'/>
+    <input type='keyboard' bus='ps2'/>`
+	} else {
+		inputXML = `
+    <input type='mouse' bus='ps2'/>
+    <input type='keyboard' bus='ps2'/>`
+	}
+
+	rngXML := `
+    <rng model='virtio'>
+      <backend model='random' path='/dev/urandom'/>
+    </rng>`
+
 	return fmt.Sprintf(`
 <domain type='kvm'>
   <name>%s</name>
@@ -480,8 +511,8 @@ func generateDomainXML(vm *model.VM) string {
     <graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0' websocket='-1'>
       <listen type='address' address='0.0.0.0'/>
     </graphics>
-    <input type='mouse' bus='ps2'/>
-    <input type='keyboard' bus='ps2'/>
+    %s
+    %s
     %s
     %s
   </devices>
@@ -498,6 +529,8 @@ func generateDomainXML(vm *model.VM) string {
 		cdromXML,
 		interfaceXML,
 		videoXML,
+		rngXML,
+		inputXML,
 		serialXML,
 		tpmXML,
 	)
