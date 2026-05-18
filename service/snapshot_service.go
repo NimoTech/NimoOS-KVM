@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -38,7 +39,10 @@ func (s *SnapshotService) loadSnapshots() {
 func (s *SnapshotService) saveSnapshots() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveSnapshotsLocked()
+}
 
+func (s *SnapshotService) saveSnapshotsLocked() error {
 	snapshots := make([]model.Snapshot, 0)
 	for _, snapshot := range s.snapshots {
 		snapshots = append(snapshots, *snapshot)
@@ -57,6 +61,10 @@ func (s *SnapshotService) GetSnapshotsByVMID(vmID string) ([]model.Snapshot, err
 		}
 	}
 
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].CreatedAt.After(result[j].CreatedAt)
+	})
+
 	return result, nil
 }
 
@@ -69,6 +77,10 @@ func (s *SnapshotService) CreateSnapshot(vmID string, req model.CreateSnapshotRe
 		return nil, err
 	}
 
+	if vm.Firmware == "uefi" {
+		return nil, fmt.Errorf("snapshots are not supported for VMs with UEFI firmware")
+	}
+
 	domain, err := libvirt.GetDomainByUUID(vm.UUID)
 	if err != nil {
 		return nil, err
@@ -76,7 +88,7 @@ func (s *SnapshotService) CreateSnapshot(vmID string, req model.CreateSnapshotRe
 
 	snapshotID := uuid.New().String()
 
-	if err := libvirt.CreateSnapshot(domain, snapshotID, req.Description); err != nil {
+	if err := libvirt.CreateSnapshot(domain, req.Name, req.Description); err != nil {
 		return nil, err
 	}
 
@@ -91,7 +103,7 @@ func (s *SnapshotService) CreateSnapshot(vmID string, req model.CreateSnapshotRe
 
 	s.snapshots[snapshotID] = snapshot
 
-	if err := s.saveSnapshots(); err != nil {
+	if err := s.saveSnapshotsLocked(); err != nil {
 		return nil, err
 	}
 
@@ -112,11 +124,12 @@ func (s *SnapshotService) GetSnapshotByID(id string) (*model.Snapshot, error) {
 
 func (s *SnapshotService) RestoreSnapshot(vmID, snapshotID string) error {
 	s.mu.Lock()
-	_, ok := s.snapshots[snapshotID]
+	snapshot, ok := s.snapshots[snapshotID]
 	if !ok {
 		s.mu.Unlock()
 		return fmt.Errorf("snapshot not found")
 	}
+	snapshotName := snapshot.Name
 	s.mu.Unlock()
 
 	vm, err := MyService.VM().GetVM(vmID)
@@ -129,7 +142,7 @@ func (s *SnapshotService) RestoreSnapshot(vmID, snapshotID string) error {
 		return err
 	}
 
-	if err := libvirt.RevertToSnapshot(domain, snapshotID); err != nil {
+	if err := libvirt.RevertToSnapshot(domain, snapshotName); err != nil {
 		return err
 	}
 
@@ -144,6 +157,7 @@ func (s *SnapshotService) DeleteSnapshot(id string) error {
 		return fmt.Errorf("snapshot not found")
 	}
 	vmID := snapshot.VMID
+	snapshotName := snapshot.Name
 	s.mu.Unlock()
 
 	vm, err := MyService.VM().GetVM(vmID)
@@ -156,17 +170,17 @@ func (s *SnapshotService) DeleteSnapshot(id string) error {
 		return err
 	}
 
-	if err := libvirt.DeleteSnapshot(domain, id); err != nil {
+	if err := libvirt.DeleteSnapshot(domain, snapshotName); err != nil {
 		return err
 	}
 
 	s.mu.Lock()
 	delete(s.snapshots, id)
-	s.mu.Unlock()
-
-	if err := s.saveSnapshots(); err != nil {
+	if err := s.saveSnapshotsLocked(); err != nil {
+		s.mu.Unlock()
 		return err
 	}
+	s.mu.Unlock()
 
 	return nil
 }

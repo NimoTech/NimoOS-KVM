@@ -14,6 +14,8 @@ tags:
     description: ISO image management operations
   - name: Settings
     description: KVM settings management
+  - name: Snapshot Management
+    description: VM snapshot management operations
 
 components:
   schemas:
@@ -150,6 +152,41 @@ components:
           type: boolean
         enableVNC:
           type: boolean
+
+    Snapshot:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Snapshot unique ID
+        vmId:
+          type: string
+          description: VM ID
+        name:
+          type: string
+          description: Snapshot name
+        description:
+          type: string
+          description: Snapshot description
+        state:
+          type: string
+          enum: [active, inactive]
+          description: Snapshot state
+        createdAt:
+          type: string
+          format: date-time
+          description: Creation time
+
+    CreateSnapshotRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: Snapshot name
+        description:
+          type: string
+          description: Snapshot description
 
     ResponseOK:
       type: object
@@ -406,3 +443,121 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ResponseOK"
+
+  /vms/{id}/snapshots:
+    get:
+      summary: Get VM snapshots
+      tags: [Snapshot Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Snapshot"
+    post:
+      summary: Create snapshot
+      tags: [Snapshot Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSnapshotRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/Snapshot"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /vms/{id}/snapshots/{snapshot_id}:
+    delete:
+      summary: Delete snapshot
+      tags: [Snapshot Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: snapshot_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseOK"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /vms/{id}/snapshots/{snapshot_id}/restore:
+    post:
+      summary: Restore snapshot
+      tags: [Snapshot Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: snapshot_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseOK"
+        "400":
+          description: Bad request (VM must be stopped)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
