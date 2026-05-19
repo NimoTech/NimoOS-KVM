@@ -446,6 +446,31 @@ func generateDomainXML(vm *model.VM) string {
     </console>`
 	}
 
+	// SPICE Channel (用于剪贴板共享、文件传输)
+	spiceChannelXML := `
+    <channel type='spicevmc'>
+      <target type='virtio' name='com.redhat.spice.0'/>
+    </channel>`
+
+	// Sound (SPICE 音频设备)
+	var soundModel string
+	if isWindows {
+		soundModel = "ich9"
+	} else {
+		soundModel = "ich6"
+	}
+	soundXML := fmt.Sprintf(`
+    <sound model='%s'>
+      <audio id='1'/>
+    </sound>`, soundModel)
+
+	// USB 重定向 (SPICE 客户端插入 USB 设备)
+	usbRedirXML := `
+    <redirdev bus='usb' type='spicevmc'>
+    </redirdev>
+    <redirdev bus='usb' type='spicevmc'>
+    </redirdev>`
+
 	// Video XML
 	var videoXML string
 	if videoModel == "virtio" {
@@ -588,6 +613,9 @@ func generateDomainXML(vm *model.VM) string {
     %s
     %s
     %s
+    %s
+    %s
+    %s
   </devices>
 </domain>`,
 		xmlVM.Name,
@@ -604,6 +632,9 @@ func generateDomainXML(vm *model.VM) string {
 		interfaceXML,
 		graphicsXML,
 		videoXML,
+		spiceChannelXML,
+		soundXML,
+		usbRedirXML,
 		rngXML,
 		inputXML,
 		serialXML,
