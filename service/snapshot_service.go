@@ -77,10 +77,6 @@ func (s *SnapshotService) CreateSnapshot(vmID string, req model.CreateSnapshotRe
 		return nil, err
 	}
 
-	if vm.Firmware == "uefi" {
-		return nil, fmt.Errorf("snapshots are not supported for VMs with UEFI firmware")
-	}
-
 	domain, err := libvirt.GetDomainByUUID(vm.UUID)
 	if err != nil {
 		return nil, err

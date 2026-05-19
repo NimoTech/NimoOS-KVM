@@ -2,6 +2,8 @@ package libvirt
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -9,6 +11,30 @@ import (
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/libvirt/libvirt-go"
 )
+
+func EnsureQcow2NvramTemplates() error {
+	entries := []struct{ src, dst string }{
+		{"/usr/share/OVMF/OVMF_VARS_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.qcow2"},
+		{"/usr/share/OVMF/OVMF_VARS_4M.ms.fd", "/usr/share/OVMF/OVMF_VARS_4M.ms.qcow2"},
+	}
+	for _, e := range entries {
+		if err := ensureQcow2File(e.src, e.dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureQcow2File(src, dst string) error {
+	if _, err := os.Stat(dst); err == nil {
+		return nil
+	}
+	cmd := exec.Command("qemu-img", "convert", "-f", "raw", "-O", "qcow2", src, dst)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("qemu-img convert %s failed: %s: %w", src, string(output), err)
+	}
+	return nil
+}
 
 func CreateDomain(vm *model.VM) error {
 	conn, err := GetConnection()
@@ -438,15 +464,15 @@ func generateDomainXML(vm *model.VM) string {
 	var osSection string
 	if xmlVM.Firmware == "uefi" {
 		ovmfCodeFile := "/usr/share/OVMF/OVMF_CODE_4M.fd"
-		ovmfVarsFile := "/usr/share/OVMF/OVMF_VARS_4M.fd"
+		ovmfVarsFile := "/usr/share/OVMF/OVMF_VARS_4M.qcow2"
 		if isWindows {
 			ovmfCodeFile = "/usr/share/OVMF/OVMF_CODE_4M.ms.fd"
-			ovmfVarsFile = "/usr/share/OVMF/OVMF_VARS_4M.ms.fd"
+			ovmfVarsFile = "/usr/share/OVMF/OVMF_VARS_4M.ms.qcow2"
 		}
 		osSection = fmt.Sprintf(`<os>
     <type arch='x86_64' machine='%s'>hvm</type>
     <loader readonly='yes' type='pflash'>%s</loader>
-    <nvram template='%s'/>
+    <nvram template='%s' templateFormat='qcow2'/>
     %s
   </os>`, machineType, ovmfCodeFile, ovmfVarsFile, bootOrder)
 	} else {

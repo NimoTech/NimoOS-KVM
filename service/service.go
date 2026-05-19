@@ -2,11 +2,13 @@ package service
 
 import (
 	"crypto/ecdsa"
+	"log"
 
 	"github.com/NimoTech/NimoOS-Common/external"
 	"github.com/NimoTech/NimoOS-KVM/codegen/message_bus"
 	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/internal/iso"
+	"github.com/NimoTech/NimoOS-KVM/internal/libvirt"
 )
 
 var MyService Services
@@ -21,6 +23,10 @@ type Services interface {
 }
 
 func NewService() (Services, error) {
+	if err := libvirt.EnsureQcow2NvramTemplates(); err != nil {
+		log.Printf("Warning: failed to prepare qcow2 nvram templates: %v", err)
+	}
+
 	gatewayManagement, err := external.NewManagementService(config.RuntimePath)
 	if err != nil {
 		return nil, err
