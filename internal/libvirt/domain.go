@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/libvirt/libvirt-go"
 )
@@ -292,12 +293,15 @@ func generateDomainXML(vm *model.VM) string {
 	// 判断 OS 类型
 	isWindows := false
 	if xmlVM.OSType != "" {
-		// 检查 OS 类型是否包含 "windows" (不区分大小写)
 		osTypeLower := strings.ToLower(xmlVM.OSType)
 		if strings.Contains(osTypeLower, "windows") {
 			isWindows = true
 		}
 	}
+
+	// 检测宿主机 GPU 渲染节点
+	renderNode, _ := detectRenderNode()
+	hasGPU := renderNode != ""
 
 	// 判断 Stage 阶段：iso 或 disk
 	stage := "iso"
@@ -391,7 +395,7 @@ func generateDomainXML(vm *model.VM) string {
     </disk>`, diskDriverType, xmlVM.DiskPath)
 	}
 
-	// CDROM XML
+	// CDROM XML - 主 CDROM (系统 ISO)
 	var cdromAddressXML string
 	if diskBus == "sata" {
 		cdromAddressXML = `
@@ -415,6 +419,21 @@ func generateDomainXML(vm *model.VM) string {
     </disk>`, cdromAddressXML)
 	}
 
+	// Virtio-Win 驱动 CDROM (仅 Windows)
+	var virtioWinCDROMXML string
+	if isWindows && config.VirtioWinISOPath != "" {
+		if _, err := os.Stat(config.VirtioWinISOPath); err == nil {
+			virtioWinCDROMXML = fmt.Sprintf(`
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <source file='%s'/>
+      <target dev='sdc' bus='sata'/>
+      <readonly/>
+      <address type='drive' controller='0' bus='0' target='0' unit='2'/>
+    </disk>`, config.VirtioWinISOPath)
+		}
+	}
+
 	// Serial Console XML
 	var serialXML string
 	if addSerial {
@@ -430,12 +449,22 @@ func generateDomainXML(vm *model.VM) string {
 	// Video XML
 	var videoXML string
 	if videoModel == "virtio" {
-		videoXML = `
+		if hasGPU {
+			videoXML = `
+    <video>
+      <model type='virtio' heads='1' primary='yes'>
+        <acceleration accel3d='yes'/>
+        <resolution x='1920' y='1080'/>
+      </model>
+    </video>`
+		} else {
+			videoXML = `
     <video>
       <model type='virtio' heads='1' primary='yes'>
         <resolution x='1920' y='1080'/>
       </model>
     </video>`
+		}
 	} else if videoModel == "qxl" {
 		videoXML = `
     <video>
@@ -521,8 +550,27 @@ func generateDomainXML(vm *model.VM) string {
       <backend model='random' path='/dev/urandom'/>
     </rng>`
 
-	return fmt.Sprintf(`
-<domain type='kvm'>
+	// 图形显示配置
+	var eglHeadlessXML string
+	if hasGPU {
+		eglHeadlessXML = fmt.Sprintf(`
+    <graphics type='egl-headless'>
+      <gl rendernode='%s'/>
+    </graphics>`, renderNode)
+	}
+
+	graphicsXML := fmt.Sprintf(`
+    <graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0' websocket='-1'>
+      <listen type='address' address='0.0.0.0'/>
+    </graphics>
+    <graphics type='spice' port='-1' autoport='yes' listen='0.0.0.0'>
+      <listen type='address' address='0.0.0.0'/>
+      <clipboard copypaste='yes'/>
+      <mouse mode='client'/>
+      <filetransfer enable='yes'/>
+    </graphics>%s`, eglHeadlessXML)
+
+	return fmt.Sprintf(`<domain type='kvm'>
   <name>%s</name>
   <uuid>%s</uuid>
   <memory unit='MiB'>%d</memory>
@@ -534,9 +582,8 @@ func generateDomainXML(vm *model.VM) string {
     %s
     %s
     %s
-    <graphics type='vnc' port='-1' autoport='yes' listen='0.0.0.0' websocket='-1'>
-      <listen type='address' address='0.0.0.0'/>
-    </graphics>
+    %s
+    %s
     %s
     %s
     %s
@@ -553,13 +600,37 @@ func generateDomainXML(vm *model.VM) string {
 		featuresXML,
 		diskXML,
 		cdromXML,
+		virtioWinCDROMXML,
 		interfaceXML,
+		graphicsXML,
 		videoXML,
 		rngXML,
 		inputXML,
 		serialXML,
 		tpmXML,
 	)
+}
+
+// detectRenderNode 检测宿主机 GPU 渲染节点是否可用
+func detectRenderNode() (string, string) {
+	renderNode := "/dev/dri/renderD128"
+	if _, err := os.Stat(renderNode); err != nil {
+		return "", ""
+	}
+
+	// 读取 GPU 厂商 ID
+	vendorBytes, err := os.ReadFile("/sys/class/drm/renderD128/device/vendor")
+	if err != nil {
+		return renderNode, "unknown"
+	}
+	vendor := strings.TrimSpace(string(vendorBytes))
+	return renderNode, vendor
+}
+
+// supportsOpenGL 判断宿主机 GPU 是否支持 OpenGL 硬件加速
+func supportsOpenGL() bool {
+	node, _ := detectRenderNode()
+	return node != ""
 }
 
 func ReconfigureDomain(vm *model.VM) error {
@@ -626,40 +697,56 @@ func DomainExists(name string) (bool, error) {
 	return true, nil
 }
 
-func GetDomainGraphicsPortsByName(name string) (vncPort int, wsPort int, err error) {
+func GetDomainGraphicsPortsByName(name string) (vncPort int, wsPort int, spicePort int, spiceTlsPort int, err error) {
 	conn, errConn := GetConnection()
 	if errConn != nil {
-		return 0, 0, errConn
+		return 0, 0, 0, 0, errConn
 	}
 
 	dom, errLookup := conn.LookupDomainByName(name)
 	if errLookup != nil {
-		return 0, 0, errLookup
+		return 0, 0, 0, 0, errLookup
 	}
 	defer dom.Free()
 
 	return getDomainGraphicsPorts(dom)
 }
 
-func getDomainGraphicsPorts(dom *libvirt.Domain) (vncPort int, wsPort int, err error) {
+func getDomainGraphicsPorts(dom *libvirt.Domain) (vncPort int, wsPort int, spicePort int, spiceTlsPort int, err error) {
 	xml, errDesc := dom.GetXMLDesc(0)
 	if errDesc != nil {
-		return 0, 0, fmt.Errorf("failed to get domain XML: %w", errDesc)
+		return 0, 0, 0, 0, fmt.Errorf("failed to get domain XML: %w", errDesc)
 	}
 
-	re := regexp.MustCompile(`graphics type='vnc' port='(\d+)'`)
-	matches := re.FindStringSubmatch(xml)
-	if len(matches) > 1 {
-		vncPort, _ = strconv.Atoi(matches[1])
+	// VNC 端口
+	reVnc := regexp.MustCompile(`graphics type='vnc' port='(\d+)'`)
+	matchesVnc := reVnc.FindStringSubmatch(xml)
+	if len(matchesVnc) > 1 {
+		vncPort, _ = strconv.Atoi(matchesVnc[1])
 	}
 
+	// VNC WebSocket 端口
 	reWS := regexp.MustCompile(`graphics type='vnc'.*websocket='(\d+)'`)
 	matchesWS := reWS.FindStringSubmatch(xml)
 	if len(matchesWS) > 1 {
 		wsPort, _ = strconv.Atoi(matchesWS[1])
 	}
 
-	return vncPort, wsPort, nil
+	// Spice 端口
+	reSpice := regexp.MustCompile(`graphics type='spice' port='(\d+)'`)
+	matchesSpice := reSpice.FindStringSubmatch(xml)
+	if len(matchesSpice) > 1 {
+		spicePort, _ = strconv.Atoi(matchesSpice[1])
+	}
+
+	// Spice TLS 端口
+	reSpiceTls := regexp.MustCompile(`graphics type='spice'.*tlsPort='(\d+)'`)
+	matchesSpiceTls := reSpiceTls.FindStringSubmatch(xml)
+	if len(matchesSpiceTls) > 1 {
+		spiceTlsPort, _ = strconv.Atoi(matchesSpiceTls[1])
+	}
+
+	return vncPort, wsPort, spicePort, spiceTlsPort, nil
 }
 
 func SetDomainAutostart(uuid string, autostart bool) error {

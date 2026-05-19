@@ -14,3 +14,4 @@ network_bridge=virbr0
 default_vcpu=2
 default_memory=2048
 default_disk_size=32
+virtio_win_iso_path=/usr/share/virtio-win/virtio-win.iso

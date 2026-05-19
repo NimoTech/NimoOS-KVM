@@ -141,6 +141,8 @@ func (r *VMRoutes) GetVNC(c echo.Context) error {
 	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{
 		"vncPort":          vm.VNCPort,
 		"vncWebsocketPort": vm.VNCWebsocketPort,
+		"spicePort":        vm.SpicePort,
+		"spiceTlsPort":     vm.SpiceTlsPort,
 	}))
 }
 

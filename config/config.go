@@ -15,5 +15,6 @@ var (
 	DefaultVCPU     int
 	DefaultMemory   int
 	DefaultDiskSize int
+	VirtioWinISOPath string
 	AppLogSettings  AppSettings
 )

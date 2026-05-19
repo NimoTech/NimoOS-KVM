@@ -102,12 +102,16 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 		vm.State = newState
 		name = vm.Name
 		if newState == "running" {
-			vncPort, wsPort, _ := libvirt.GetDomainGraphicsPortsByName(name)
+			vncPort, wsPort, spicePort, spiceTlsPort, _ := libvirt.GetDomainGraphicsPortsByName(name)
 			vm.VNCPort = vncPort
 			vm.VNCWebsocketPort = wsPort
+			vm.SpicePort = spicePort
+			vm.SpiceTlsPort = spiceTlsPort
 		} else {
 			vm.VNCPort = 0
 			vm.VNCWebsocketPort = 0
+			vm.SpicePort = 0
+			vm.SpiceTlsPort = 0
 		}
 	}
 
@@ -437,9 +441,11 @@ func (s *VMService) StartVM(id string) error {
 	vm.State = "running"
 	name := vm.Name
 
-	vncPort, wsPort, _ := libvirt.GetDomainGraphicsPortsByName(name)
+	vncPort, wsPort, spicePort, spiceTlsPort, _ := libvirt.GetDomainGraphicsPortsByName(name)
 	vm.VNCPort = vncPort
 	vm.VNCWebsocketPort = wsPort
+	vm.SpicePort = spicePort
+	vm.SpiceTlsPort = spiceTlsPort
 
 	s.mu.Unlock()
 
@@ -574,16 +580,20 @@ func (s *VMService) GetVMVNCInfo(id string) (*model.VM, error) {
 	if vm.State != "running" {
 		vm.VNCPort = 0
 		vm.VNCWebsocketPort = 0
+		vm.SpicePort = 0
+		vm.SpiceTlsPort = 0
 		return vm, nil
 	}
 
-	vncPort, wsPort, err := libvirt.GetDomainGraphicsPortsByName(vm.Name)
+	vncPort, wsPort, spicePort, spiceTlsPort, err := libvirt.GetDomainGraphicsPortsByName(vm.Name)
 	if err != nil {
 		return vm, err
 	}
 
 	vm.VNCPort = vncPort
 	vm.VNCWebsocketPort = wsPort
+	vm.SpicePort = spicePort
+	vm.SpiceTlsPort = spiceTlsPort
 	return vm, nil
 }
 
@@ -613,6 +623,19 @@ func (s *VMService) RefreshVMStates() error {
 			if vm.UUID == uuidStr {
 				state, _ := libvirt.GetDomainState(dom)
 				vm.State = state
+				if state == "running" {
+					vmName, _ := dom.GetName()
+					vncPort, wsPort, spicePort, spiceTlsPort, _ := libvirt.GetDomainGraphicsPortsByName(vmName)
+					vm.VNCPort = vncPort
+					vm.VNCWebsocketPort = wsPort
+					vm.SpicePort = spicePort
+					vm.SpiceTlsPort = spiceTlsPort
+				} else {
+					vm.VNCPort = 0
+					vm.VNCWebsocketPort = 0
+					vm.SpicePort = 0
+					vm.SpiceTlsPort = 0
+				}
 			}
 		}
 	}

@@ -29,6 +29,8 @@ type VM struct {
 	BootFromDisk     bool      `json:"bootFromDisk"`
 	VNCPort          int       `json:"vncPort"`
 	VNCWebsocketPort int       `json:"vncWebsocketPort"`
+	SpicePort        int       `json:"spicePort"`
+	SpiceTlsPort     int       `json:"spiceTlsPort"`
 	Autostart        bool      `json:"autostart"`
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
