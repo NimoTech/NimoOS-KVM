@@ -276,7 +276,7 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 		}
 	}
 
-	diskPath := filepath.Join(config.StoragePath, "vms", vmID, "disk.qcow2")
+	diskPath := filepath.Join(config.StoragePath, ".vms", vmID, "disk.qcow2")
 	logger.Info("Creating disk", zap.String("path", diskPath), zap.Int("sizeGB", vm.Disk))
 
 	if err := libvirt.CreateDisk(diskPath, vm.Disk); err != nil {
@@ -316,6 +316,14 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 		return nil, common.NewVMError("DOMAIN_CREATION_FAILED", "failed to create domain", err)
 	}
 	logger.Info("Domain created successfully", zap.String("name", newVM.Name), zap.String("uuid", newVM.UUID))
+
+	// Apply global autostart setting
+	if MyService.Settings().GetSettings().Autostart {
+		if err := libvirt.SetDomainAutostart(newVM.UUID, true); err != nil {
+			logger.Error("Failed to set autostart for new VM", zap.String("vmID", vmID), zap.Error(err))
+		}
+		newVM.Autostart = true
+	}
 
 	logger.Info("Publishing event", zap.String("vmID", vmID))
 	go PublishVMEvent(common.EventVMCreated, vmID, newVM.Name, newVM.State)

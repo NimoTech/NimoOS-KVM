@@ -76,7 +76,7 @@ func CreateISODirectory() error {
 }
 
 func CreateVMDirectory() error {
-	vmPath := filepath.Join(config.StoragePath, "vms")
+	vmPath := filepath.Join(config.StoragePath, ".vms")
 	return os.MkdirAll(vmPath, 0755)
 }
 

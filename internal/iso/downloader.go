@@ -11,6 +11,7 @@ import (
 
 	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"github.com/NimoTech/NimoOS-KVM/common"
+	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"go.uber.org/zap"
 )
@@ -80,7 +81,7 @@ func (d *Downloader) DownloadISO(isoID string) error {
 
 	logger.Info("Starting ISO download", zap.String("id", isoID), zap.String("url", url), zap.String("expectedSize", osInfo.Size))
 
-	isoDir := filepath.Join(common.DefaultStoragePath, "isos")
+	isoDir := filepath.Join(config.StoragePath, "isos")
 	if err := os.MkdirAll(isoDir, 0755); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
@@ -214,10 +215,26 @@ func (d *Downloader) DownloadISO(isoID string) error {
 }
 
 func GetISOPath(isoID string) string {
-	return filepath.Join(common.DefaultStoragePath, "isos", isoID+".iso")
+	return filepath.Join(config.StoragePath, "isos", isoID+".iso")
+}
+
+func GetISOPathWithFallback(isoID string) string {
+	newPath := GetISOPath(isoID)
+	if _, err := os.Stat(newPath); err == nil {
+		return newPath
+	}
+	oldPath := filepath.Join(common.DefaultStoragePath, "isos", isoID+".iso")
+	if _, err := os.Stat(oldPath); err == nil {
+		return oldPath
+	}
+	return newPath
 }
 
 func ISOExists(isoID string) bool {
 	_, err := os.Stat(GetISOPath(isoID))
+	if err == nil {
+		return true
+	}
+	_, err = os.Stat(filepath.Join(common.DefaultStoragePath, "isos", isoID+".iso"))
 	return err == nil
 }

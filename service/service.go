@@ -9,6 +9,7 @@ import (
 	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/internal/iso"
 	"github.com/NimoTech/NimoOS-KVM/internal/libvirt"
+	"github.com/NimoTech/NimoOS-KVM/storage"
 )
 
 var MyService Services
@@ -26,6 +27,8 @@ func NewService() (Services, error) {
 	if err := libvirt.EnsureQcow2NvramTemplates(); err != nil {
 		log.Printf("Warning: failed to prepare qcow2 nvram templates: %v", err)
 	}
+
+	storage.EnsureStorageDir()
 
 	gatewayManagement, err := external.NewManagementService(config.RuntimePath)
 	if err != nil {

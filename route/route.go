@@ -64,8 +64,5 @@ func InitV1Router() *echo.Echo {
 	api.GET("/settings", settingsRoutes.GetSettings)
 	api.PUT("/settings", settingsRoutes.UpdateSettings)
 
-	hostInfoRoutes := v2.NewHostInfoRoutes()
-	api.GET("/host-info", hostInfoRoutes.GetHostInfo)
-
 	return e
 }

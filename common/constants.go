@@ -3,13 +3,13 @@ package common
 import "github.com/NimoTech/NimoOS-KVM/codegen/message_bus"
 
 const (
-	Version            = "0.1.0"
-	ServiceName       = "kvm"
-	DefaultStoragePath = "/DATA/KVM"
+	Version              = "0.1.0"
+	ServiceName          = "kvm"
+	DefaultStoragePath   = "/DATA/KVM"
 	DefaultNetworkBridge = "virbr0"
-	DefaultVCPU = 1
-	DefaultMemory = 1024
-	DefaultDiskSize = 10
+	DefaultVCPU          = 2
+	DefaultMemory        = 2048
+	DefaultDiskSize      = 20
 
 	// VM Events
 	EventVMCreated          = ServiceName + ":vm_created"
@@ -26,8 +26,8 @@ const (
 	EventISODownloadFailed   = ServiceName + ":iso_download_failed"
 
 	// Snapshot Events
-	EventSnapshotCreated = ServiceName + ":snapshot_created"
-	EventSnapshotDeleted = ServiceName + ":snapshot_deleted"
+	EventSnapshotCreated  = ServiceName + ":snapshot_created"
+	EventSnapshotDeleted  = ServiceName + ":snapshot_deleted"
 	EventSnapshotRestored = ServiceName + ":snapshot_restored"
 )
 

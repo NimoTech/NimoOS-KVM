@@ -9,6 +9,7 @@ import (
 
 	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"github.com/NimoTech/NimoOS-KVM/common"
+	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"go.uber.org/zap"
 )
@@ -29,7 +30,7 @@ func NewISOManager() *ISOManager {
 }
 
 func cleanupStaleTempFiles() {
-	isoDir := filepath.Join(common.DefaultStoragePath, "isos")
+	isoDir := filepath.Join(config.StoragePath, "isos")
 	entries, err := os.ReadDir(isoDir)
 	if err != nil {
 		return
@@ -62,7 +63,7 @@ func (m *ISOManager) GetAllISOs() []model.OSInfo {
 
 		if ISOExists(osInfo.ID) {
 			item.Status = "downloaded"
-			item.Path = GetISOPath(osInfo.ID)
+			item.Path = GetISOPathWithFallback(osInfo.ID)
 		} else if m.IsDownloading(osInfo.ID) {
 			item.Status = "downloading"
 			item.Progress = m.GetDownloadProgress(osInfo.ID)
@@ -170,7 +171,7 @@ func (m *ISOManager) GetISO(id string) *model.OSInfo {
 }
 
 func (m *ISOManager) DeleteISO(isoID string) error {
-	isoPath := m.GetISOPath(isoID)
+	isoPath := GetISOPath(isoID)
 	if err := os.Remove(isoPath); err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -200,11 +201,6 @@ func (m *ISOManager) GetDownloadedISOIDs() []string {
 	return result
 }
 
-func (m *ISOManager) GetISOPath(isoID string) string {
-	return filepath.Join(common.DefaultStoragePath, "isos", isoID+".iso")
-}
-
 func (m *ISOManager) ISOExists(isoID string) bool {
-	_, err := os.Stat(m.GetISOPath(isoID))
-	return err == nil
+	return ISOExists(isoID)
 }

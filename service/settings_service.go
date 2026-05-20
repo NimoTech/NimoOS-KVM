@@ -1,7 +1,7 @@
 package service
 
 import (
-	"github.com/NimoTech/NimoOS-KVM/common"
+	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/NimoTech/NimoOS-KVM/storage"
 )
@@ -16,20 +16,26 @@ func NewSettingsService() *SettingsService {
 	return service
 }
 
+// loadSettings:
+// 1. settings.json exists → use it (highest priority)
+// 2. settings.json missing → use config.* which was loaded from /etc/nimoos/nimoos-kvm.conf (or viper defaults)
 func (s *SettingsService) loadSettings() {
-	loadedSettings, err := storage.LoadSettings()
-	if err != nil || loadedSettings.StoragePath == "" {
+	loaded, err := storage.LoadSettings()
+	if err != nil || loaded.StoragePath == "" {
 		s.settings = model.Settings{
-			StoragePath:     common.DefaultStoragePath,
-			NetworkBridge:   common.DefaultNetworkBridge,
-			DefaultVCPU:     common.DefaultVCPU,
-			DefaultMemory:   common.DefaultMemory,
-			Autostart:       false,
-			EnableVNC:       true,
+			StoragePath:   config.StoragePath,
+			DefaultVCPU:   config.DefaultVCPU,
+			DefaultMemory: config.DefaultMemory,
+			Autostart:     false,
 		}
-		return
+	} else {
+		s.settings = loaded
 	}
-	s.settings = loadedSettings
+
+	// Sync to runtime config for all code paths
+	config.StoragePath = s.settings.StoragePath
+	config.DefaultVCPU = s.settings.DefaultVCPU
+	config.DefaultMemory = s.settings.DefaultMemory
 }
 
 func (s *SettingsService) GetSettings() model.Settings {
@@ -40,9 +46,6 @@ func (s *SettingsService) SaveSettings(req model.SaveSettingsRequest) error {
 	if req.StoragePath != "" {
 		s.settings.StoragePath = req.StoragePath
 	}
-	if req.NetworkBridge != "" {
-		s.settings.NetworkBridge = req.NetworkBridge
-	}
 	if req.DefaultVCPU > 0 {
 		s.settings.DefaultVCPU = req.DefaultVCPU
 	}
@@ -50,7 +53,10 @@ func (s *SettingsService) SaveSettings(req model.SaveSettingsRequest) error {
 		s.settings.DefaultMemory = req.DefaultMemory
 	}
 	s.settings.Autostart = req.Autostart
-	s.settings.EnableVNC = req.EnableVNC
+
+	config.StoragePath = s.settings.StoragePath
+	config.DefaultVCPU = s.settings.DefaultVCPU
+	config.DefaultMemory = s.settings.DefaultMemory
 
 	return storage.SaveSettings(s.settings)
 }

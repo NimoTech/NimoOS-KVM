@@ -6,17 +6,20 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/NimoTech/NimoOS-KVM/common"
+	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/model"
 )
 
 var (
-	storagePath = filepath.Join(common.DefaultStoragePath, "storage")
-	mu          sync.Mutex
+	mu sync.Mutex
 )
 
-func init() {
-	if err := os.MkdirAll(storagePath, 0755); err != nil {
+func getStoragePath() string {
+	return filepath.Join(config.StoragePath, ".storage")
+}
+
+func EnsureStorageDir() {
+	if err := os.MkdirAll(getStoragePath(), 0755); err != nil {
 		return
 	}
 }
@@ -25,7 +28,7 @@ func SaveVMs(vms []model.VM) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	filePath := filepath.Join(storagePath, "vms.json")
+	filePath := filepath.Join(getStoragePath(), "vms.json")
 	tmpPath := filePath + ".tmp"
 	data, err := json.MarshalIndent(vms, "", "  ")
 	if err != nil {
@@ -41,7 +44,7 @@ func LoadVMs() ([]model.VM, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	filePath := filepath.Join(storagePath, "vms.json")
+	filePath := filepath.Join(getStoragePath(), "vms.json")
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -61,7 +64,7 @@ func SaveSnapshots(snapshots []model.Snapshot) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	filePath := filepath.Join(storagePath, "snapshots.json")
+	filePath := filepath.Join(getStoragePath(), "snapshots.json")
 	data, err := json.MarshalIndent(snapshots, "", "  ")
 	if err != nil {
 		return err
@@ -73,7 +76,7 @@ func LoadSnapshots() ([]model.Snapshot, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	filePath := filepath.Join(storagePath, "snapshots.json")
+	filePath := filepath.Join(getStoragePath(), "snapshots.json")
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -93,7 +96,7 @@ func SaveSettings(settings model.Settings) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	filePath := filepath.Join(storagePath, "settings.json")
+	filePath := filepath.Join(getStoragePath(), "settings.json")
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err
@@ -105,7 +108,7 @@ func LoadSettings() (model.Settings, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	filePath := filepath.Join(storagePath, "settings.json")
+	filePath := filepath.Join(getStoragePath(), "settings.json")
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
