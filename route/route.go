@@ -49,6 +49,7 @@ func InitV1Router() *echo.Echo {
 	api.POST("/vms/:id/restart", vmRoutes.RestartVM)
 	api.POST("/vms/:id/pause", vmRoutes.PauseVM)
 	api.POST("/vms/:id/resume", vmRoutes.ResumeVM)
+	api.POST("/vms/:id/wakeup", vmRoutes.WakeupVM)
 	api.GET("/vms/:id/vnc", vmRoutes.GetVNC)
 	api.POST("/vms/:id/boot", vmRoutes.SetBootOrder)
 	api.POST("/vms/:id/autostart", vmRoutes.SetAutostart)

@@ -198,6 +198,14 @@ func ResumeDomainByUUID(uuid string) error {
 	return ResumeDomain(domain)
 }
 
+func WakeupDomainByUUID(uuid string) error {
+	domain, err := GetDomainByUUID(uuid)
+	if err != nil {
+		return err
+	}
+	return domain.PMWakeup(0)
+}
+
 func GetDomainState(domain *libvirt.Domain) (string, error) {
 	state, _, err := domain.GetState()
 	if err != nil {
@@ -299,9 +307,9 @@ func generateDomainXML(vm *model.VM) string {
 		}
 	}
 
-	// 检测宿主机 GPU 渲染节点
+	// 检测宿主机 GPU 渲染节点和 QEMU GL 加速支持
 	renderNode, _ := detectRenderNode()
-	hasGPU := renderNode != ""
+	hasGPU := renderNode != "" && qemuSupportsGL()
 
 	// 判断 Stage 阶段：iso 或 disk
 	stage := "iso"
@@ -658,10 +666,14 @@ func detectRenderNode() (string, string) {
 	return renderNode, vendor
 }
 
-// supportsOpenGL 判断宿主机 GPU 是否支持 OpenGL 硬件加速
-func supportsOpenGL() bool {
-	node, _ := detectRenderNode()
-	return node != ""
+// qemuSupportsGL 检测 QEMU 是否编译了 virgl/OpenGL 加速支持
+func qemuSupportsGL() bool {
+	cmd := exec.Command("qemu-system-x86_64", "-device", "help")
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), "virtio-vga-gl")
 }
 
 func ReconfigureDomain(vm *model.VM) error {

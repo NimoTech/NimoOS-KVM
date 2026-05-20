@@ -568,6 +568,38 @@ func (s *VMService) ResumeVM(id string) error {
 	return nil
 }
 
+func (s *VMService) WakeupVM(id string) error {
+	s.mu.Lock()
+	vm, ok := s.vms[id]
+	if !ok {
+		s.mu.Unlock()
+		return fmt.Errorf("VM not found")
+	}
+
+	if vm.State != "suspended" {
+		state := vm.State
+		s.mu.Unlock()
+		return fmt.Errorf("cannot wake up VM in state: %s", state)
+	}
+
+	if err := libvirt.WakeupDomainByUUID(vm.UUID); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+
+	vm.State = "running"
+	name := vm.Name
+	s.mu.Unlock()
+
+	if err := s.saveVMs(); err != nil {
+		return err
+	}
+
+	go PublishVMEvent(common.EventVMResumed, id, name, "running")
+
+	return nil
+}
+
 func (s *VMService) GetVMVNCInfo(id string) (*model.VM, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

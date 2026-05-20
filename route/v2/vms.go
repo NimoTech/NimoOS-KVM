@@ -132,6 +132,14 @@ func (r *VMRoutes) ResumeVM(c echo.Context) error {
 	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]string{"status": "resumed"}))
 }
 
+func (r *VMRoutes) WakeupVM(c echo.Context) error {
+	id := c.Param("id")
+	if err := service.MyService.VM().WakeupVM(id); err != nil {
+		return c.JSON(http.StatusInternalServerError, common.ErrorResponse(err.Error()))
+	}
+	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]string{"status": "running"}))
+}
+
 func (r *VMRoutes) GetVNC(c echo.Context) error {
 	id := c.Param("id")
 	vm, err := service.MyService.VM().GetVMVNCInfo(id)
