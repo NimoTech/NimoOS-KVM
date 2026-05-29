@@ -1,6 +1,8 @@
+version: 2
 project_name: nimoos-kvm
 before:
   hooks:
+    - go mod tidy
     - go generate
 builds:
   - id: nimoos-kvm-amd64
@@ -15,7 +17,6 @@ builds:
       - -X main.date={{.Date}}
       - -s
       - -w
-      - -extldflags "-static"
     tags:
       - musl
       - netgo
@@ -24,74 +25,12 @@ builds:
       - linux
     goarch:
       - amd64
-  - id: nimoos-kvm-arm64
-    binary: build/sysroot/usr/bin/nimoos-kvm
-    env:
-      - CC=aarch64-linux-gnu-gcc
-    ldflags:
-      - -X main.commit={{.Commit}}
-      - -X main.date={{.Date}}
-      - -s
-      - -w
-      - -extldflags "-static"
-    tags:
-      - musl
-      - netgo
-      - osusergo
-    goos:
-      - linux
-    goarch:
-      - arm64
-  - id: nimoos-kvm-arm-7
-    binary: build/sysroot/usr/bin/nimoos-kvm
-    hooks:
-      post:
-        - upx --best --lzma -v --no-progress "{{ .Path }}"
-    env:
-      - CC=arm-linux-gnueabihf-gcc
-    ldflags:
-      - -X main.commit={{.Commit}}
-      - -X main.date={{.Date}}
-      - -s
-      - -w
-      - -extldflags "-static"
-    tags:
-      - musl
-      - netgo
-      - osusergo
-    goos:
-      - linux
-    goarch:
-      - arm
-    goarm:
-      - "7"
-  - id: nimoos-kvm-riscv64
-    binary: build/sysroot/usr/bin/nimoos-kvm
-    env:
-      - CC=riscv64-linux-gnu-gcc
-    ldflags:
-      - -X main.commit={{.Commit}}
-      - -X main.date={{.Date}}
-      - -s
-      - -w
-      - -extldflags "-static"
-    tags:
-      - musl
-      - netgo
-      - osusergo
-    goos:
-      - linux
-    goarch:
-      - riscv64
 archives:
   - name_template: >-
-      {{ .Os }}-{{- if eq .Arch "arm" }}arm-7{{- else }}{{ .Arch }}{{- end }}-{{ .ProjectName }}-v{{ .Version }}
+      {{ .Os }}-{{ .Arch }}-{{ .ProjectName }}-v{{ .Version }}
     id: nimoos-kvm
     builds:
       - nimoos-kvm-amd64
-      - nimoos-kvm-arm64
-      - nimoos-kvm-arm-7
-      - nimoos-kvm-riscv64
     files:
       - build/**/*
 checksum:
@@ -104,6 +43,32 @@ changelog:
     exclude:
       - "^docs:"
       - "^test:"
+nfpms:
+  - id: nimoos-kvm-deb
+    package_name: nimoos-kvm
+    description: NimoOS KVM Service - Virtual Machine Management
+    maintainer: NimoTech <dev@nimo.tech>
+    vendor: NimoTech
+    homepage: https://nimo.tech
+    license: MIT
+    formats:
+      - deb
+    dependencies:
+      - libvirt-bin
+      - libvirt-daemon-system
+    bindir: /usr/bin
+    contents:
+      - src: build/sysroot/usr/bin/nimoos-kvm
+        dst: /usr/bin/nimoos-kvm
+      - src: build/sysroot/etc/nimoos/nimoos-kvm.conf.sample
+        dst: /etc/nimoos/nimoos-kvm.conf
+      - src: build/sysroot/etc/nimoos/os.json
+        dst: /etc/nimoos/os.json
+      - src: build/sysroot/usr/lib/systemd/system/nimoos-kvm.service
+        dst: /usr/lib/systemd/system/nimoos-kvm.service
+    scripts:
+      postinstall: build/scripts/postinstall.sh
+
 release:
   github:
     owner: NimoTech
