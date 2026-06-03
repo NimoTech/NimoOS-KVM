@@ -389,7 +389,7 @@ func generateDomainXML(vm *model.VM) string {
 	if diskBus == "sata" {
 		diskXML = fmt.Sprintf(`
     <disk type='file' device='disk'>
-      <driver name='qemu' type='%s' io='native' cache='none' discard='unmap'/>
+      <driver name='qemu' type='%s' io='io_uring' cache='none' discard='unmap'/>
       <source file='%s'/>
       <target dev='sda' bus='sata'/>
       <address type='drive' controller='0' bus='0' target='0' unit='0'/>
@@ -397,7 +397,7 @@ func generateDomainXML(vm *model.VM) string {
 	} else {
 		diskXML = fmt.Sprintf(`
     <disk type='file' device='disk'>
-      <driver name='qemu' type='%s' io='native' cache='none' discard='unmap'/>
+      <driver name='qemu' type='%s' io='io_uring' cache='none' discard='unmap'/>
       <source file='%s'/>
       <target dev='vda' bus='virtio'/>
     </disk>`, diskDriverType, xmlVM.DiskPath)
@@ -544,14 +544,52 @@ func generateDomainXML(vm *model.VM) string {
   </os>`, machineType, bootOrder)
 	}
 
-	// Features
+	// Features + Clock
 	var featuresXML string
-	if xmlVM.Firmware == "uefi" {
+	var clockXML string
+	if isWindows {
 		featuresXML = `
   <features>
     <acpi/>
+    <apic/>
     <smm state='on'/>
+    <hyperv mode='custom'>
+      <relaxed state='on'/>
+      <vapic state='on'/>
+      <spinlocks state='on' retries='8191'/>
+      <vpindex state='on'/>
+      <synic state='on'/>
+      <stimer state='on'>
+        <direct state='on'/>
+      </stimer>
+      <reset state='on'/>
+      <frequencies state='on'/>
+    </hyperv>
   </features>`
+		clockXML = `
+  <clock offset='localtime'>
+    <timer name='rtc' tickpolicy='catchup'/>
+    <timer name='pit' tickpolicy='delay'/>
+    <timer name='hpet' present='no'/>
+    <timer name='hypervclock' present='yes'/>
+  </clock>`
+	} else {
+		featuresXML = `
+  <features>
+    <acpi/>
+    <apic/>`
+		if xmlVM.Firmware == "uefi" {
+			featuresXML += `
+    <smm state='on'/>`
+		}
+		featuresXML += `
+  </features>`
+		clockXML = `
+  <clock offset='utc'>
+    <timer name='rtc' tickpolicy='catchup'/>
+    <timer name='pit' tickpolicy='delay'/>
+    <timer name='hpet' present='no'/>
+  </clock>`
 	}
 
 	// TPM (Windows 11 requires TPM 2.0)
@@ -583,6 +621,11 @@ func generateDomainXML(vm *model.VM) string {
       <backend model='random' path='/dev/urandom'/>
     </rng>`
 
+	memballoonXML := `
+    <memballoon model='virtio'>
+      <stats period='10'/>
+    </memballoon>`
+
 	// 图形显示配置
 	var eglHeadlessXML string
 	if hasGPU {
@@ -609,8 +652,9 @@ func generateDomainXML(vm *model.VM) string {
   <memory unit='MiB'>%d</memory>
   <currentMemory unit='MiB'>%d</currentMemory>
   <vcpu placement='static'>%d</vcpu>%s
-  %s%s
+  %s%s%s
   <devices>
+    %s
     %s
     %s
     %s
@@ -634,6 +678,7 @@ func generateDomainXML(vm *model.VM) string {
 		cpuModeXML,
 		osSection,
 		featuresXML,
+		clockXML,
 		diskXML,
 		cdromXML,
 		virtioWinCDROMXML,
@@ -644,6 +689,7 @@ func generateDomainXML(vm *model.VM) string {
 		soundXML,
 		usbRedirXML,
 		rngXML,
+		memballoonXML,
 		inputXML,
 		serialXML,
 		tpmXML,
