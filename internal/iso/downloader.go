@@ -79,6 +79,17 @@ func (d *Downloader) DownloadISO(isoID string) error {
 	}
 	url := osInfo.DownloadURL
 
+	// 尝试解析动态 URL，失败时回退到静态 URL
+	resolvedURL, err := resolveDownloadURL(isoID, osInfo.DownloadURL)
+	if err != nil {
+		logger.Info("ISO URL resolution failed, using fallback URL",
+			zap.String("id", isoID),
+			zap.String("fallbackURL", osInfo.DownloadURL),
+			zap.Error(err),
+		)
+	}
+	url = resolvedURL
+
 	logger.Info("Starting ISO download", zap.String("id", isoID), zap.String("url", url), zap.String("expectedSize", osInfo.Size))
 
 	isoDir := filepath.Join(config.StoragePath, "isos")

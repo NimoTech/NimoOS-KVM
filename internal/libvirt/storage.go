@@ -127,3 +127,27 @@ func GetDiskUsagePercent(diskPath string, diskSizeGB int) float64 {
 
 	return percent
 }
+
+// GetDiskActualSize 返回磁盘实际占用字节数（actual-size）。
+// 通过 qemu-img info 获取，无需百分比转换，精度更高。
+func GetDiskActualSize(diskPath string) int64 {
+	if diskPath == "" {
+		return 0
+	}
+	if _, err := os.Stat(diskPath); os.IsNotExist(err) {
+		return 0
+	}
+
+	cmd := fmt.Sprintf("qemu-img info --output json %s", diskPath)
+	output, err := RunCommand(cmd)
+	if err != nil {
+		return 0
+	}
+
+	var info qemuImgInfo
+	if err := json.Unmarshal([]byte(output), &info); err != nil {
+		return 0
+	}
+
+	return info.ActualSize
+}

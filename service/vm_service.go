@@ -77,6 +77,7 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 	var newState string
 	var eventType string
 	changed := false
+	needsBootOrderUpdate := false
 	name := ""
 
 	switch libvirtapi.DomainEventType(event) {
@@ -88,6 +89,26 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 		newState = "stopped"
 		eventType = common.EventVMStopped
 		changed = true
+
+		// 检查磁盘是否有实际数据（>512MB），判断是否已安装操作系统
+		if !vm.BootFromDisk && vm.ISO != "" {
+			actualSize := libvirt.GetDiskActualSize(vm.DiskPath)
+			const minInstallBytes int64 = 512 * 1024 * 1024 // 512MB
+			if actualSize > minInstallBytes {
+				logger.Info("Disk has data, OS installation confirmed, switching to disk boot",
+					zap.String("vmID", vmID),
+					zap.Int64("actualSizeBytes", actualSize),
+				)
+				vm.BootFromDisk = true
+				vm.UpdatedAt = time.Now()
+				needsBootOrderUpdate = true
+			} else {
+				logger.Info("Disk is empty, OS not yet installed, keeping ISO boot",
+					zap.String("vmID", vmID),
+					zap.Int64("actualSizeBytes", actualSize),
+				)
+			}
+		}
 	case libvirtapi.DOMAIN_EVENT_SUSPENDED:
 		newState = "paused"
 		eventType = common.EventVMPaused
@@ -122,6 +143,27 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 			logger.Error("Failed to save VM state after lifecycle event", zap.String("vmID", vmID), zap.Error(err))
 		}
 		go PublishVMEvent(eventType, vmID, name, newState)
+	}
+
+	// 在状态保存后更新启动顺序，确保 libvirt 配置与 VM 模型一致
+	if needsBootOrderUpdate {
+		logger.Info("Auto-switching to disk boot after OS installation shutdown",
+			zap.String("vmID", vmID),
+			zap.String("name", name),
+		)
+		// 重新获取 VM 引用（确保线程安全）
+		s.mu.Lock()
+		vmCopy := vm // vm is still valid, pointing to the map entry
+		s.mu.Unlock()
+
+		if err := libvirt.ReconfigureDomain(vmCopy); err != nil {
+			logger.Error("Failed to update boot order to disk", zap.String("vmID", vmID), zap.Error(err))
+		} else {
+			// 重新保存以确保更新后的 BootFromDisk 持久化
+			if err := s.saveVMs(); err != nil {
+				logger.Error("Failed to save VM after boot order update", zap.String("vmID", vmID), zap.Error(err))
+			}
+		}
 	}
 }
 

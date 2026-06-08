@@ -109,7 +109,14 @@ func DeleteDomain(domain *libvirt.Domain) error {
 		}
 	}
 
-	return domain.Undefine()
+	// 使用 UndefineFlags 以支持删除带有 NVRAM (UEFI) 和快照元数据的虚拟机
+	flags := libvirt.DOMAIN_UNDEFINE_NVRAM | libvirt.DOMAIN_UNDEFINE_SNAPSHOTS_METADATA
+	err = domain.UndefineFlags(flags)
+	if err != nil {
+		// 如果不支持某些 flags，尝试退回到基础的 Undefine
+		return domain.Undefine()
+	}
+	return nil
 }
 
 func PauseDomain(domain *libvirt.Domain) error {
