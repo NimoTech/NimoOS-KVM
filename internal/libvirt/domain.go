@@ -489,19 +489,17 @@ func generateDomainXML(vm *model.VM) string {
 	// Video XML
 	var videoXML string
 	if videoModel == "virtio" {
-		if hasGPU {
+		if hasGPU && xmlVM.Firmware == "uefi" {
 			videoXML = `
     <video>
       <model type='virtio' heads='1' primary='yes'>
         <acceleration accel3d='yes'/>
-        <resolution x='1920' y='1080'/>
       </model>
     </video>`
 		} else {
 			videoXML = `
     <video>
       <model type='virtio' heads='1' primary='yes'>
-        <resolution x='1920' y='1080'/>
       </model>
     </video>`
 		}
@@ -509,7 +507,6 @@ func generateDomainXML(vm *model.VM) string {
 		videoXML = `
     <video>
       <model type='qxl' heads='1' primary='yes' ram='65536' vram='65536' vgamem='16384'>
-        <resolution x='1920' y='1080'/>
       </model>
     </video>`
 	} else {
@@ -633,9 +630,9 @@ func generateDomainXML(vm *model.VM) string {
       <stats period='10'/>
     </memballoon>`
 
-	// 图形显示配置
+	// 图形显示配置（仅 UEFI 模式启用 GL 加速，BIOS 模式去掉避免黑屏）
 	var eglHeadlessXML string
-	if hasGPU {
+	if hasGPU && xmlVM.Firmware == "uefi" {
 		eglHeadlessXML = fmt.Sprintf(`
     <graphics type='egl-headless'>
       <gl rendernode='%s'/>
