@@ -1,5 +1,7 @@
 [Unit]
 After=network.target
+Wants=modprobe@tun.service modprobe@vhost-net.service
+After=modprobe@tun.service modprobe@vhost-net.service
 Description=NimoOS KVM Service
 
 [Service]
