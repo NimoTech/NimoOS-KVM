@@ -32,6 +32,15 @@ func (r *VMRoutes) GetVM(c echo.Context) error {
 	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{"data": vm}))
 }
 
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 func (r *VMRoutes) CreateVM(c echo.Context) error {
 	var req model.CreateVMRequest
 	if err := c.Bind(&req); err != nil {
@@ -44,7 +53,7 @@ func (r *VMRoutes) CreateVM(c echo.Context) error {
 		Memory:           req.Memory,
 		Disk:             req.Disk,
 		ISO:              req.ISO,
-		OSType:           req.OS,
+		OSType:           firstNonEmpty(req.OSType, req.OS),
 		NetworkMode:      req.NetworkMode,
 		NetworkInterface: req.NetworkInterface,
 		Firmware:         req.Firmware,

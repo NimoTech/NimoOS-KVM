@@ -43,6 +43,7 @@ type CreateVMRequest struct {
 	Disk             int    `json:"disk"`
 	ISO              string `json:"iso"`
 	OS               string `json:"os"`
+	OSType           string `json:"osType"`
 	NetworkMode      string `json:"networkMode"`
 	NetworkInterface string `json:"networkInterface"`
 	Firmware         string `json:"firmware"`
