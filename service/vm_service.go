@@ -80,33 +80,51 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 	needsBootOrderUpdate := false
 	name := ""
 
-	switch libvirtapi.DomainEventType(event) {
+	isReboot := event == -1
+	if isReboot {
+		newState = "running"
+		eventType = "nimoos.kvm:vm_restarted"
+		changed = false
+		name = vm.Name
+
+		// Legacy reboot event block (rarely fires)
+	} else {
+		switch libvirtapi.DomainEventType(event) {
 	case libvirtapi.DOMAIN_EVENT_STARTED:
 		newState = "running"
 		eventType = common.EventVMStarted
 		changed = true
+		
+		// 若当前为光盘引导安装，等待 1 秒（确保进入 GRUB/SYSLINUX 引导界面），自动模拟回车键以确认默认安装选项，避免用户等待超时或手动选择
+		if !vm.BootFromDisk && vm.ISO != "" {
+			logger.Info("VM started from ISO, scheduling auto-enter key stroke", zap.String("vmID", vmID))
+			go func(uid string, vID string) {
+				time.Sleep(1 * time.Second)
+				if err := libvirt.SendEnterKey(uid); err != nil {
+					logger.Error("Failed to send auto-enter key to ISO boot", zap.String("vmID", vID), zap.Error(err))
+				} else {
+					logger.Info("Successfully sent auto-enter key to bypass ISO boot menu", zap.String("vmID", vID))
+				}
+			}(vm.UUID, vmID)
+		}
 	case libvirtapi.DOMAIN_EVENT_STOPPED:
 		newState = "stopped"
 		eventType = common.EventVMStopped
 		changed = true
 
-		// 检查磁盘是否有实际数据（>512MB），判断是否已安装操作系统
+		// 智能弹出：如果处于光盘安装阶段，遇到虚拟机关机（包括 on_reboot=destroy 引发的伪关机）
 		if !vm.BootFromDisk && vm.ISO != "" {
 			actualSize := libvirt.GetDiskActualSize(vm.DiskPath)
 			const minInstallBytes int64 = 512 * 1024 * 1024 // 512MB
 			if actualSize > minInstallBytes {
-				logger.Info("Disk has data, OS installation confirmed, switching to disk boot",
+				logger.Info("Guest stopped/rebooted: Disk has data, OS installation confirmed, switching to disk boot",
 					zap.String("vmID", vmID),
 					zap.Int64("actualSizeBytes", actualSize),
 				)
 				vm.BootFromDisk = true
+				vm.ISO = ""
 				vm.UpdatedAt = time.Now()
 				needsBootOrderUpdate = true
-			} else {
-				logger.Info("Disk is empty, OS not yet installed, keeping ISO boot",
-					zap.String("vmID", vmID),
-					zap.Int64("actualSizeBytes", actualSize),
-				)
 			}
 		}
 	case libvirtapi.DOMAIN_EVENT_SUSPENDED:
@@ -117,6 +135,7 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 		newState = "running"
 		eventType = common.EventVMResumed
 		changed = true
+		}
 	}
 
 	if changed {
@@ -163,6 +182,16 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 			if err := s.saveVMs(); err != nil {
 				logger.Error("Failed to save VM after boot order update", zap.String("vmID", vmID), zap.Error(err))
 			}
+			
+			// 自动开机（接力被 on_reboot=destroy 掐断的重启过程）
+			logger.Info("Auto-starting VM to complete the smart reboot process", zap.String("vmID", vmID))
+			go func() {
+				// 稍微等半秒，确保底层的锁完全释放
+				time.Sleep(500 * time.Millisecond)
+				if err := s.StartVM(vmID); err != nil {
+					logger.Error("Failed to auto-start VM after smart eject", zap.String("vmID", vmID), zap.Error(err))
+				}
+			}()
 		}
 	}
 }
@@ -287,7 +316,7 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 	isoPath := vm.ISO
 	if _, err := os.Stat(isoPath); os.IsNotExist(err) {
 		logger.Error("ISO file not found", zap.String("path", isoPath))
-		return nil, common.NewVMError("ISO_FILE_NOT_FOUND", fmt.Sprintf("ISO file not found: %s", isoPath), err)
+		return nil, common.NewVMError("ISO_FILE_NOT_FOUND", "ISO file not found", err)
 	}
 
 	exists, err := libvirt.DomainExists(vm.Name)
@@ -297,7 +326,7 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 	}
 	if exists {
 		logger.Error("VM name already exists", zap.String("name", vm.Name))
-		return nil, common.NewVMError("VM_NAME_EXISTS", fmt.Sprintf("VM with name '%s' already exists", vm.Name), nil)
+		return nil, common.NewVMError("VM_NAME_EXISTS", "VM name already exists", nil)
 	}
 
 	vmID := uuid.New().String()
@@ -411,6 +440,7 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 	}
 	if vm.BootFromDisk {
 		existingVM.BootFromDisk = true
+		existingVM.ISO = ""
 	} else if !vm.BootFromDisk && vm.ISO != "" {
 		existingVM.BootFromDisk = false
 	}
@@ -419,7 +449,7 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 
 	if err := libvirt.ReconfigureDomain(existingVM); err != nil {
 		logger.Error("Failed to reconfigure domain", zap.String("vmID", id), zap.Error(err))
-		return nil, fmt.Errorf("failed to update domain configuration: %w", err)
+		return nil, fmt.Errorf("Failed to update domain configuration")
 	}
 
 	vmsCopy := make([]model.VM, 0, len(s.vms))
@@ -478,9 +508,8 @@ func (s *VMService) StartVM(id string) error {
 	}
 
 	if vm.State != "stopped" && vm.State != "crashed" {
-		state := vm.State
 		s.mu.Unlock()
-		return fmt.Errorf("cannot start VM in state: %s", state)
+		return fmt.Errorf("Cannot start VM in current state")
 	}
 
 	if err := libvirt.StartDomainByUUID(vm.UUID); err != nil {
@@ -517,9 +546,8 @@ func (s *VMService) StopVM(id string) error {
 	}
 
 	if vm.State != "running" && vm.State != "paused" {
-		state := vm.State
 		s.mu.Unlock()
-		return fmt.Errorf("cannot stop VM in state: %s", state)
+		return fmt.Errorf("Cannot stop VM in current state")
 	}
 
 	if err := libvirt.StopDomainByUUID(vm.UUID); err != nil {
@@ -546,10 +574,10 @@ func (s *VMService) RestartVM(id string) error {
 
 func (s *VMService) RestartVMWithForce(id string, force bool) error {
 	if err := s.StopVM(id); err != nil {
-		return fmt.Errorf("failed to stop VM for restart: %w", err)
+		return fmt.Errorf("Failed to stop VM for restart")
 	}
 	if err := s.StartVM(id); err != nil {
-		return fmt.Errorf("VM has been stopped but failed to start: %w", err)
+		return fmt.Errorf("Failed to restart VM")
 	}
 	return nil
 }
@@ -563,9 +591,8 @@ func (s *VMService) PauseVM(id string) error {
 	}
 
 	if vm.State != "running" {
-		state := vm.State
 		s.mu.Unlock()
-		return fmt.Errorf("cannot pause VM in state: %s", state)
+		return fmt.Errorf("Cannot pause VM in current state")
 	}
 
 	if err := libvirt.PauseDomainByUUID(vm.UUID); err != nil {
@@ -595,9 +622,8 @@ func (s *VMService) ResumeVM(id string) error {
 	}
 
 	if vm.State != "paused" {
-		state := vm.State
 		s.mu.Unlock()
-		return fmt.Errorf("cannot resume VM in state: %s", state)
+		return fmt.Errorf("Cannot resume VM in current state")
 	}
 
 	if err := libvirt.ResumeDomainByUUID(vm.UUID); err != nil {
@@ -627,9 +653,8 @@ func (s *VMService) WakeupVM(id string) error {
 	}
 
 	if vm.State != "suspended" {
-		state := vm.State
 		s.mu.Unlock()
-		return fmt.Errorf("cannot wake up VM in state: %s", state)
+		return fmt.Errorf("Cannot wake up VM in current state")
 	}
 
 	if err := libvirt.WakeupDomainByUUID(vm.UUID); err != nil {
@@ -779,14 +804,33 @@ func (s *VMService) RefreshVMStates() error {
 
 func (s *VMService) SetBootFromDisk(id string, bootFromDisk bool) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	vm, ok := s.vms[id]
 	if !ok {
+		s.mu.Unlock()
 		return fmt.Errorf("VM not found")
 	}
 
-	return libvirt.UpdateDomainBootOrder(vm.UUID, bootFromDisk)
+	vm.BootFromDisk = bootFromDisk
+	s.mu.Unlock()
+
+	if err := libvirt.UpdateDomainBootOrder(vm.UUID, bootFromDisk); err != nil {
+		return err
+	}
+
+	if bootFromDisk {
+		// Dynamically eject CDROM so that the next internal soft reboot skips the empty CDROM drive
+		go func() {
+			if err := libvirt.EjectCDROM(vm.UUID); err != nil {
+				logger.Error("Failed to dynamically eject CDROM in SetBootFromDisk", zap.Error(err))
+			}
+		}()
+	}
+
+	if err := s.saveVMs(); err != nil {
+		logger.Error("Failed to save VM states", zap.Error(err))
+	}
+
+	return nil
 }
 
 func (s *VMService) SetAutostart(id string, autostart bool) error {

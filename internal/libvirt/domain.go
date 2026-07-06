@@ -608,6 +608,13 @@ func generateDomainXML(vm *model.VM) string {
 	cpuModeXML := `
   <cpu mode='host-passthrough' check='none'/>`
 
+	onRebootXML := `
+  <on_reboot>restart</on_reboot>`
+	if !xmlVM.BootFromDisk && xmlVM.ISO != "" {
+		onRebootXML = `
+  <on_reboot>destroy</on_reboot>`
+	}
+
 	// 输入设备
 	var inputXML string
 	if isWindows {
@@ -656,7 +663,7 @@ func generateDomainXML(vm *model.VM) string {
   <memory unit='MiB'>%d</memory>
   <currentMemory unit='MiB'>%d</currentMemory>
   <vcpu placement='static'>%d</vcpu>%s
-  %s%s%s
+  %s%s%s%s
   <devices>
     %s
     %s
@@ -680,6 +687,7 @@ func generateDomainXML(vm *model.VM) string {
 		xmlVM.Memory,
 		xmlVM.VCPU,
 		cpuModeXML,
+		onRebootXML,
 		osSection,
 		featuresXML,
 		clockXML,
@@ -872,5 +880,55 @@ func RegisterDomainEventCallback(callback DomainLifecycleCallback) (int, error) 
 	if err != nil {
 		return -1, fmt.Errorf("failed to register domain lifecycle event: %w", err)
 	}
+
+	// Register reboot event to detect internal guest OS reboots (passes event code = -1)
+	rebootCb := func(c *libvirt.Connect, d *libvirt.Domain) {
+		uuidStr, err := d.GetUUIDString()
+		if err != nil || uuidStr == "" {
+			return
+		}
+		callback(uuidStr, -1, 0)
+	}
+	if _, err := conn.DomainEventRebootRegister(nil, rebootCb); err != nil {
+		fmt.Printf("Failed to register domain reboot event: %v\n", err)
+	}
+
 	return regID, nil
+}
+
+func SendEnterKey(uuid string) error {
+	conn, err := GetConnection()
+	if err != nil {
+		return err
+	}
+
+	domain, err := conn.LookupDomainByUUIDString(uuid)
+	if err != nil {
+		return err
+	}
+	defer domain.Free()
+
+	return domain.SendKey(0, 100, []uint{28}, 0)
+}
+
+func EjectCDROM(uuid string) error {
+	conn, err := GetConnection()
+	if err != nil {
+		return err
+	}
+
+	domain, err := conn.LookupDomainByUUIDString(uuid)
+	if err != nil {
+		return err
+	}
+	defer domain.Free()
+
+	ejectXML := `<disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <target dev='sdb' bus='sata'/>
+      <readonly/>
+    </disk>`
+
+	flags := libvirt.DOMAIN_DEVICE_MODIFY_LIVE | libvirt.DOMAIN_DEVICE_MODIFY_FORCE
+	return domain.UpdateDeviceFlags(ejectXML, flags)
 }
