@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"github.com/NimoTech/NimoOS-KVM/common"
@@ -100,17 +101,6 @@ func (d *Downloader) DownloadISO(isoID string) error {
 	isoPath := filepath.Join(isoDir, isoID+".iso")
 	tmpPath := isoPath + ".tmp"
 
-	os.Remove(tmpPath)
-
-	// 首先尝试HEAD请求获取Content-Length
-	headResp, err := http.Head(url)
-	var contentLength int64 = -1
-	if err == nil {
-		contentLength = headResp.ContentLength
-		headResp.Body.Close()
-		logger.Info("HEAD request Content-Length", zap.String("id", isoID), zap.Int64("contentLength", contentLength))
-	}
-
 	// 创建HTTP客户端，支持重定向
 	client := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -119,22 +109,21 @@ func (d *Downloader) DownloadISO(isoID string) error {
 		},
 	}
 
-	resp, err := client.Get(url)
-	if err != nil {
-		logger.Error("ISO download HTTP get failed", zap.String("id", isoID), zap.String("url", url), zap.Error(err))
-		return fmt.Errorf("failed to download ISO: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		logger.Error("ISO download HTTP error", zap.String("id", isoID), zap.String("url", url), zap.Int("status", resp.StatusCode))
-		return fmt.Errorf("download failed with status: %d", resp.StatusCode)
-	}
-
-	// 优先使用GET响应的Content-Length
-	if resp.ContentLength > 0 {
-		contentLength = resp.ContentLength
-		logger.Info("Using GET Content-Length", zap.String("id", isoID), zap.Int64("contentLength", contentLength))
+	// 首先尝试HEAD请求获取Content-Length
+	headResp, err := client.Head(url)
+	var contentLength int64 = -1
+	if err == nil {
+		contentLength = headResp.ContentLength
+		headResp.Body.Close()
+		logger.Info("HEAD request Content-Length", zap.String("id", isoID), zap.Int64("contentLength", contentLength))
+	} else {
+		// 如果 HEAD 失败，尝试以 GET 探测大小
+		gResp, err := client.Get(url)
+		if err == nil {
+			contentLength = gResp.ContentLength
+			gResp.Body.Close()
+			logger.Info("GET request Content-Length fallback", zap.String("id", isoID), zap.Int64("contentLength", contentLength))
+		}
 	}
 
 	// 如果仍然没有Content-Length，尝试从配置中解析
@@ -147,57 +136,152 @@ func (d *Downloader) DownloadISO(isoID string) error {
 		}
 	}
 
-	file, err := os.Create(tmpPath)
-	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
-	}
-
+	maxRetries := 10
+	var file *os.File
 	removeTmp := true
 	defer func() {
-		file.Close()
+		if file != nil {
+			file.Close()
+		}
 		if removeTmp {
 			os.Remove(tmpPath)
 		}
 	}()
 
-	buf := make([]byte, 1024*1024)
 	totalDownloaded := int64(0)
 
-	for {
-		n, err := resp.Body.Read(buf)
-		if err == io.EOF {
+	for retry := 0; retry < maxRetries; retry++ {
+		var localSize int64 = 0
+		if fi, err := os.Stat(tmpPath); err == nil {
+			localSize = fi.Size()
+		}
+
+		if contentLength > 0 && localSize >= contentLength {
+			totalDownloaded = localSize
 			break
 		}
+
+		req, err := http.NewRequest("GET", url, nil)
 		if err != nil {
-			logger.Error("Failed to read download data", zap.String("id", isoID), zap.Error(err))
-			return fmt.Errorf("failed to read data: %w", err)
+			return fmt.Errorf("failed to create request: %w", err)
 		}
 
-		if _, err := file.Write(buf[:n]); err != nil {
-			logger.Error("Failed to write download data", zap.String("id", isoID), zap.Error(err))
-			return fmt.Errorf("failed to write data: %w", err)
+		rangeActive := false
+		if localSize > 0 {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", localSize))
+			rangeActive = true
+			logger.Info("Attempting to resume download", zap.String("id", isoID), zap.Int64("startByte", localSize), zap.Int("retry", retry))
 		}
 
-		totalDownloaded += int64(n)
-		downloadedBytes := float64(totalDownloaded)
+		resp, err := client.Do(req)
+		if err != nil {
+			logger.Error("ISO download HTTP request failed, retrying...", zap.String("id", isoID), zap.Int("retry", retry), zap.Error(err))
+			time.Sleep(3 * time.Second)
+			continue
+		}
 
-		if contentLength > 0 {
-			progress := float64(totalDownloaded) / float64(contentLength) * 100.0
-			if progress > 99.99 {
-				progress = 99.99
+		isPartial := (resp.StatusCode == http.StatusPartialContent)
+		if rangeActive && !isPartial {
+			logger.Info("Server does not support Range requests, restarting from 0", zap.String("id", isoID), zap.Int("statusCode", resp.StatusCode))
+			resp.Body.Close()
+			os.Remove(tmpPath)
+			localSize = 0
+
+			req, _ = http.NewRequest("GET", url, nil)
+			resp, err = client.Do(req)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				if resp != nil {
+					resp.Body.Close()
+				}
+				logger.Error("ISO download restart from 0 failed", zap.String("id", isoID), zap.Error(err))
+				time.Sleep(3 * time.Second)
+				continue
 			}
-			if d.ProgressCallback != nil {
-				d.ProgressCallback(progress, downloadedBytes)
-			}
-		} else if d.ProgressCallback != nil {
-			d.ProgressCallback(-1, downloadedBytes)
+		} else if !rangeActive && resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			logger.Error("ISO download HTTP error", zap.String("id", isoID), zap.Int("status", resp.StatusCode))
+			time.Sleep(3 * time.Second)
+			continue
+		} else if rangeActive && isPartial {
+			logger.Info("Server accepted Range request, resuming", zap.String("id", isoID), zap.Int64("startByte", localSize))
 		}
+
+		if resp.ContentLength > 0 && !rangeActive {
+			contentLength = resp.ContentLength
+		}
+
+		if localSize > 0 && isPartial {
+			file, err = os.OpenFile(tmpPath, os.O_APPEND|os.O_WRONLY, 0644)
+		} else {
+			file, err = os.Create(tmpPath)
+		}
+		if err != nil {
+			resp.Body.Close()
+			return fmt.Errorf("failed to open/create tmp file: %w", err)
+		}
+
+		totalDownloaded = localSize
+		buf := make([]byte, 1024*1024)
+		downloadFailed := false
+
+		for {
+			n, readErr := resp.Body.Read(buf)
+			if n > 0 {
+				if _, writeErr := file.Write(buf[:n]); writeErr != nil {
+					resp.Body.Close()
+					file.Close()
+					file = nil
+					logger.Error("Failed to write download data", zap.String("id", isoID), zap.Error(writeErr))
+					return fmt.Errorf("failed to write data: %w", writeErr)
+				}
+				totalDownloaded += int64(n)
+				downloadedBytes := float64(totalDownloaded)
+
+				if contentLength > 0 {
+					progress := float64(totalDownloaded) / float64(contentLength) * 100.0
+					if progress > 99.99 {
+						progress = 99.99
+					}
+					if d.ProgressCallback != nil {
+						d.ProgressCallback(progress, downloadedBytes)
+					}
+				} else if d.ProgressCallback != nil {
+					d.ProgressCallback(-1, downloadedBytes)
+				}
+			}
+
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				// 核心防护逻辑：若已下载完期望大小的全部数据，即使读取抛错（如 EOF 时的连接重置），也忽略并正常视为成功
+				if contentLength > 0 && totalDownloaded >= contentLength {
+					logger.Info("Ignoring read error because file is fully downloaded", zap.String("id", isoID), zap.Error(readErr))
+					break
+				}
+				logger.Error("Failed to read download data during transfer", zap.String("id", isoID), zap.Error(readErr))
+				downloadFailed = true
+				break
+			}
+		}
+
+		resp.Body.Close()
+		file.Close()
+		file = nil
+
+		if !downloadFailed {
+			break // 成功下载完毕，跳出重试循环
+		}
+
+		logger.Info("Download interrupted, preparing to retry/resume", zap.String("id", isoID), zap.Int("retry", retry))
+		time.Sleep(3 * time.Second)
 	}
 
-	file.Close()
-	file = nil
+	logger.Info("ISO download phase finished", zap.String("id", isoID), zap.Int64("totalDownloaded", totalDownloaded))
 
-	logger.Info("ISO download completed", zap.String("id", isoID), zap.Int64("totalDownloaded", totalDownloaded))
+	if contentLength > 0 && totalDownloaded < contentLength {
+		return fmt.Errorf("download incomplete: got %d bytes, expected %d", totalDownloaded, contentLength)
+	}
 
 	if err := os.Rename(tmpPath, isoPath); err != nil {
 		logger.Error("Failed to rename temp file", zap.String("id", isoID), zap.Error(err))
@@ -205,18 +289,6 @@ func (d *Downloader) DownloadISO(isoID string) error {
 	}
 
 	removeTmp = false
-
-	// 验证下载的文件大小
-	if contentLength > 0 {
-		if fi, err := os.Stat(isoPath); err == nil {
-			if fi.Size() != contentLength {
-				logger.Info("Downloaded file size mismatch", zap.String("id", isoID), zap.Int64("downloaded", fi.Size()), zap.Int64("expected", contentLength))
-				// 不要因为大小不匹配而删除文件，有时候服务器返回的Content-Length不准确
-			} else {
-				logger.Info("Downloaded file size verified", zap.String("id", isoID), zap.Int64("size", fi.Size()))
-			}
-		}
-	}
 
 	if d.ProgressCallback != nil {
 		d.ProgressCallback(100.0, float64(totalDownloaded))
