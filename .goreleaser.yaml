@@ -2,11 +2,11 @@ version: 2
 project_name: nimoos-kvm
 before:
   hooks:
-    - go mod tidy
     - go generate
+    - go mod tidy
 builds:
   - id: nimoos-kvm-amd64
-    binary: build/sysroot/usr/bin/nimoos-kvm
+    binary: nimoos-kvm
     hooks:
       post:
         - upx --best --lzma -v --no-progress "{{ .Path }}"
@@ -54,12 +54,9 @@ nfpms:
     formats:
       - deb
     dependencies:
-      - libvirt-bin
       - libvirt-daemon-system
     bindir: /usr/bin
     contents:
-      - src: build/sysroot/usr/bin/nimoos-kvm
-        dst: /usr/bin/nimoos-kvm
       - src: build/sysroot/etc/nimoos/nimoos-kvm.conf.sample
         dst: /etc/nimoos/nimoos-kvm.conf
       - src: build/sysroot/etc/nimoos/os.json

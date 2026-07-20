@@ -33,5 +33,6 @@ dist/
 node_modules
 yarn.lock
 generate
+codegen/
 openapitools.json
 nimoos-kvm
