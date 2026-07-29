@@ -1,6 +1,33 @@
 # NimoOS-KVM
 
-KVM虚拟机管理服务，提供完整的虚拟机生命周期管理功能。
+KVM 虚拟机管理服务 —— 基于 libvirt 的虚拟机全生命周期管理。
+
+> ### About / 关于本项目
+>
+> NimoOS is a fork of [CasaOS](https://github.com/IceWhaleTech/CasaOS)
+> (Apache-2.0), originally developed by IceWhale Technology Co., Ltd.
+> Building on that foundation, NimoOS adds an AI agent, RAG-based
+> retrieval, a knowledge layer, and a built-in web terminal.
+>
+> NimoOS 基于 [CasaOS](https://github.com/IceWhaleTech/CasaOS)（Apache-2.0）
+> fork 而来，原始项目由 IceWhale Technology Co., Ltd. 开发。在此基础上，
+> NimoOS 重建了 AI Agent、RAG 检索、知识库与内置终端等能力。
+>
+> 归属详情见 [`NOTICE`](./NOTICE)。CasaOS 与 IceWhale 是 IceWhale Technology
+> Co., Ltd. 的商标；NimoOS 是独立项目，与 IceWhale 无隶属关系。
+>
+> 本仓库是 NimoTech 原创，不含 CasaOS 衍生代码。
+
+> ⚠️ Multi-user isolation is incomplete — Photos and Search are not yet
+> per-user scoped. Read
+> [SECURITY.md](https://github.com/NimoTech/NimoOS/blob/main/SECURITY.md#known-limitations)
+> before deploying NimoOS for more than one person.
+>
+> ⚠️ 多用户隔离尚不完整（Photos 与搜索未按用户隔离）。若要给多人使用，请先阅读
+> [SECURITY.md](https://github.com/NimoTech/NimoOS/blob/main/SECURITY.md#known-limitations)。
+
+> ⚠️ 本服务通过 libvirt 管理虚拟机，需要宿主机的相应特权。请勿把 NimoOS 暴露给
+> 不可信用户 —— 虚拟机管理接口的权限边界等同于宿主机管理员。
 
 ## 功能特性
 
