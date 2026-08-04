@@ -109,11 +109,11 @@ func DeleteDomain(domain *libvirt.Domain) error {
 		}
 	}
 
-	// 使用 UndefineFlags 以支持删除带有 NVRAM (UEFI) 和快照元数据的虚拟机
+	// Use UndefineFlags to support deleting VMs that have NVRAM (UEFI) and snapshot metadata
 	flags := libvirt.DOMAIN_UNDEFINE_NVRAM | libvirt.DOMAIN_UNDEFINE_SNAPSHOTS_METADATA
 	err = domain.UndefineFlags(flags)
 	if err != nil {
-		// 如果不支持某些 flags，尝试退回到基础的 Undefine
+		// If some flags aren't supported, fall back to a basic Undefine
 		return domain.Undefine()
 	}
 	return nil
@@ -153,11 +153,11 @@ func UpdateDomainBootOrder(uuid string, bootFromDisk bool) error {
     <boot dev='hd'/>`
 	}
 
-	// 替换启动顺序
+	// Replace the boot order
 	re := regexp.MustCompile(`    <boot dev='[^']*'/>[\s\S]*?    <boot dev='[^']*'/>`)
 	newXML := re.ReplaceAllString(xml, newBootOrder)
 
-	// 重新定义域
+	// Redefine the domain
 	if _, err := conn.DomainDefineXML(newXML); err != nil {
 		return fmt.Errorf("failed to redefine domain: %w", err)
 	}
@@ -305,7 +305,7 @@ func generateDomainXML(vm *model.VM) string {
 		}
 	}
 
-	// 判断 OS 类型
+	// Determine the OS type
 	isWindows := false
 	if xmlVM.OSType != "" {
 		osTypeLower := strings.ToLower(xmlVM.OSType)
@@ -314,11 +314,11 @@ func generateDomainXML(vm *model.VM) string {
 		}
 	}
 
-	// 检测宿主机 GPU 渲染节点和 QEMU GL 加速支持
+	// Detect the host's GPU render node and whether QEMU supports GL acceleration
 	renderNode, _ := detectRenderNode()
 	hasGPU := renderNode != "" && qemuSupportsGL()
 
-	// 判断 Stage 阶段：iso 或 disk
+	// Determine the stage: iso or disk
 	stage := "iso"
 	if xmlVM.BootFromDisk {
 		stage = "disk"
@@ -327,13 +327,13 @@ func generateDomainXML(vm *model.VM) string {
 	diskDriverType := "qcow2"
 	machineType := "q35"
 
-	// 根据 OS 类型和 Stage 选择配置
+	// Choose the configuration based on OS type and stage
 	var diskBus, nicModel, videoModel string
 	var addSerial bool
 	var showCDROM bool
 
 	if isWindows {
-		// Windows 逻辑
+		// Windows logic
 		if stage == "iso" {
 			diskBus = "sata"
 			nicModel = "e1000e"
@@ -348,7 +348,7 @@ func generateDomainXML(vm *model.VM) string {
 			showCDROM = false
 		}
 	} else {
-		// Linux 逻辑
+		// Linux logic
 		if stage == "iso" {
 			diskBus = "virtio"
 			nicModel = "virtio"
@@ -368,7 +368,7 @@ func generateDomainXML(vm *model.VM) string {
 		}
 	}
 
-	// 网络接口 XML（virtio 支持 vhost 多队列，e1000e 不支持）
+	// Network interface XML (virtio supports multi-queue vhost, e1000e does not)
 	queueCount := min(xmlVM.VCPU, 4)
 	driverXML := ""
 	if nicModel == "virtio" {
@@ -391,7 +391,7 @@ func generateDomainXML(vm *model.VM) string {
     </interface>`, xmlVM.NetworkInterface, nicModel, driverXML)
 	}
 
-	// 磁盘 XML
+	// Disk XML
 	var diskXML string
 	if diskBus == "sata" {
 		diskXML = fmt.Sprintf(`
@@ -410,7 +410,7 @@ func generateDomainXML(vm *model.VM) string {
     </disk>`, diskDriverType, xmlVM.DiskPath)
 	}
 
-	// CDROM XML - 主 CDROM (系统 ISO)
+	// CDROM XML - primary CDROM (system ISO)
 	var cdromAddressXML string
 	if diskBus == "sata" {
 		cdromAddressXML = `
@@ -434,7 +434,7 @@ func generateDomainXML(vm *model.VM) string {
     </disk>`, cdromAddressXML)
 	}
 
-	// Virtio-Win 驱动 CDROM (仅 Windows)
+	// Virtio-Win driver CDROM (Windows only)
 	var virtioWinCDROMXML string
 	if isWindows && config.VirtioWinISOPath != "" {
 		if _, err := os.Stat(config.VirtioWinISOPath); err == nil {
@@ -461,13 +461,13 @@ func generateDomainXML(vm *model.VM) string {
     </console>`
 	}
 
-	// SPICE Channel (用于剪贴板共享、文件传输)
+	// SPICE Channel (used for clipboard sharing and file transfer)
 	spiceChannelXML := `
     <channel type='spicevmc'>
       <target type='virtio' name='com.redhat.spice.0'/>
     </channel>`
 
-	// Sound (SPICE 音频设备)
+	// Sound (SPICE audio device)
 	var soundModel string
 	if isWindows {
 		soundModel = "ich9"
@@ -479,7 +479,7 @@ func generateDomainXML(vm *model.VM) string {
       <audio id='1'/>
     </sound>`, soundModel)
 
-	// USB 重定向 (SPICE 客户端插入 USB 设备)
+	// USB redirection (lets a SPICE client plug in USB devices)
 	usbRedirXML := `
     <redirdev bus='usb' type='spicevmc'>
     </redirdev>
@@ -516,7 +516,7 @@ func generateDomainXML(vm *model.VM) string {
     </video>`, videoModel)
 	}
 
-	// 启动顺序
+	// Boot order
 	var bootOrder string
 	if xmlVM.BootFromDisk {
 		bootOrder = `<boot dev='hd'/>
@@ -615,7 +615,7 @@ func generateDomainXML(vm *model.VM) string {
   <on_reboot>destroy</on_reboot>`
 	}
 
-	// 输入设备
+	// Input devices
 	var inputXML string
 	if isWindows {
 		inputXML = `
@@ -637,7 +637,7 @@ func generateDomainXML(vm *model.VM) string {
       <stats period='10'/>
     </memballoon>`
 
-	// 图形显示配置（仅 UEFI 模式启用 GL 加速，BIOS 模式去掉避免黑屏）
+	// Graphics display configuration (GL acceleration only in UEFI mode; omitted in BIOS mode to avoid a black screen)
 	var eglHeadlessXML string
 	if hasGPU && xmlVM.Firmware == "uefi" {
 		eglHeadlessXML = fmt.Sprintf(`
@@ -708,14 +708,14 @@ func generateDomainXML(vm *model.VM) string {
 	)
 }
 
-// detectRenderNode 检测宿主机 GPU 渲染节点是否可用
+// detectRenderNode checks whether the host's GPU render node is available
 func detectRenderNode() (string, string) {
 	renderNode := "/dev/dri/renderD128"
 	if _, err := os.Stat(renderNode); err != nil {
 		return "", ""
 	}
 
-	// 读取 GPU 厂商 ID
+	// Read the GPU vendor ID
 	vendorBytes, err := os.ReadFile("/sys/class/drm/renderD128/device/vendor")
 	if err != nil {
 		return renderNode, "unknown"
@@ -724,7 +724,7 @@ func detectRenderNode() (string, string) {
 	return renderNode, vendor
 }
 
-// qemuSupportsGL 检测 QEMU 是否编译了 virgl/OpenGL 加速支持
+// qemuSupportsGL checks whether QEMU was built with virgl/OpenGL acceleration support
 func qemuSupportsGL() bool {
 	cmd := exec.Command("qemu-system-x86_64", "-device", "help")
 	out, err := cmd.Output()
@@ -819,28 +819,28 @@ func getDomainGraphicsPorts(dom *libvirt.Domain) (vncPort int, wsPort int, spice
 		return 0, 0, 0, 0, fmt.Errorf("failed to get domain XML: %w", errDesc)
 	}
 
-	// VNC 端口
+	// VNC port
 	reVnc := regexp.MustCompile(`graphics type='vnc' port='(\d+)'`)
 	matchesVnc := reVnc.FindStringSubmatch(xml)
 	if len(matchesVnc) > 1 {
 		vncPort, _ = strconv.Atoi(matchesVnc[1])
 	}
 
-	// VNC WebSocket 端口
+	// VNC WebSocket port
 	reWS := regexp.MustCompile(`graphics type='vnc'.*websocket='(\d+)'`)
 	matchesWS := reWS.FindStringSubmatch(xml)
 	if len(matchesWS) > 1 {
 		wsPort, _ = strconv.Atoi(matchesWS[1])
 	}
 
-	// Spice 端口
+	// Spice port
 	reSpice := regexp.MustCompile(`graphics type='spice' port='(\d+)'`)
 	matchesSpice := reSpice.FindStringSubmatch(xml)
 	if len(matchesSpice) > 1 {
 		spicePort, _ = strconv.Atoi(matchesSpice[1])
 	}
 
-	// Spice TLS 端口
+	// Spice TLS port
 	reSpiceTls := regexp.MustCompile(`graphics type='spice'.*tlsPort='(\d+)'`)
 	matchesSpiceTls := reSpiceTls.FindStringSubmatch(xml)
 	if len(matchesSpiceTls) > 1 {

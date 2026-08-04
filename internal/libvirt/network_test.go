@@ -331,7 +331,7 @@ func TestRewriteMinimalStaticNoGateway(t *testing.T) {
 }
 
 func TestRewriteBlockAtEndOfFileNoTrailingNewline(t *testing.T) {
-	// 故意不加末尾换行
+	// Intentionally no trailing newline
 	content := "auto lo\niface lo inet loopback\nauto eno1\niface eno1 inet static\n    address 192.168.1.1\n    netmask 255.255.255.0\n    gateway 192.168.1.254"
 
 	cfg := mustParse(t, content, "eno1")

@@ -11,7 +11,7 @@ import (
 )
 
 func main() {
-	fmt.Println("=== ISO URL 解析器测试 ===\n")
+	fmt.Println("=== ISO URL Resolver Test ===\n")
 
 	tests := []struct {
 		name     string
@@ -32,34 +32,34 @@ func main() {
 		fmt.Printf("▶ %s (%s)\n", t.name, t.id)
 		resolved, err := t.resolve(t.fallback)
 		if err != nil {
-			fmt.Printf("  ⚠️  解析失败但正确回退: %s\n", err)
+			fmt.Printf("  ⚠️  resolution failed but correctly fell back: %s\n", err)
 			fmt.Printf("     fallback: %s\n", t.fallback)
-			// fallback URL 仍然需要可达
+			// The fallback URL still needs to be reachable
 			ok, size := checkURL(t.fallback)
 			if ok {
-				fmt.Printf("     ✅ Fallback HEAD 请求成功, Size: %s\n", size)
+				fmt.Printf("     ✅ Fallback HEAD request succeeded, Size: %s\n", size)
 			} else {
-				fmt.Printf("     ❌ Fallback HEAD 请求也失败\n")
+				fmt.Printf("     ❌ Fallback HEAD request also failed\n")
 				allPassed = false
 			}
 		} else {
-			fmt.Printf("  ✅ 解析成功\n")
+			fmt.Printf("  ✅ resolution succeeded\n")
 			fmt.Printf("     URL: %s\n", resolved)
 			ok, size := checkURL(resolved)
 			if ok {
-				fmt.Printf("     ✅ HEAD 请求成功, Size: %s\n", size)
+				fmt.Printf("     ✅ HEAD request succeeded, Size: %s\n", size)
 			} else {
-				// Ubuntu ISO 可能拒绝 HEAD 但实际 GET 可用，不标记失败
-				fmt.Printf("     ⚠️  HEAD 请求失败（服务器可能限制 HEAD 方法，GET 通常可用）\n")
+				// Ubuntu ISOs may reject HEAD while GET still works, so don't mark this as failed
+				fmt.Printf("     ⚠️  HEAD request failed (the server may restrict the HEAD method; GET usually works)\n")
 			}
 		}
 		fmt.Println()
 	}
 
 	if allPassed {
-		fmt.Println("=== 全部测试通过 ===")
+		fmt.Println("=== All tests passed ===")
 	} else {
-		fmt.Println("=== 存在失败的测试 ===")
+		fmt.Println("=== Some tests failed ===")
 	}
 }
 
@@ -86,7 +86,7 @@ func checkURL(url string) (bool, string) {
 	return false, fmt.Sprintf("HTTP %d", resp.StatusCode)
 }
 
-// ========== 以下是从 url_resolver.go 复制的解析函数 ==========
+// ========== The resolver functions below are copied from url_resolver.go ==========
 
 func fetchAndReadLines(url string) ([]string, error) {
 	resp, err := http.Get(url)

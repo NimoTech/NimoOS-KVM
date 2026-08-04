@@ -23,11 +23,11 @@ func parseSize(size string) int64 {
 		return -1
 	}
 
-	// 将字符串分成数字部分和单位部分
+	// Split the string into a numeric part and a unit part
 	var numStr string
 	var unit string
 
-	// 查找数字部分（包括小数点）
+	// Find the numeric part (including the decimal point)
 	i := 0
 	for ; i < len(size); i++ {
 		c := size[i]
@@ -38,20 +38,20 @@ func parseSize(size string) int64 {
 	}
 
 	if i == 0 {
-		// 没有找到数字
+		// No number found
 		return -1
 	}
 
 	numStr = strings.TrimSpace(size[:i])
 	unit = strings.TrimSpace(size[i:])
 
-	// 解析数字
+	// Parse the number
 	num, err := strconv.ParseFloat(numStr, 64)
 	if err != nil {
 		return -1
 	}
 
-	// 根据单位计算字节数
+	// Compute the byte count based on the unit
 	switch strings.ToUpper(unit) {
 	case "B", "BYTE", "BYTES":
 		return int64(num)
@@ -64,7 +64,7 @@ func parseSize(size string) int64 {
 	case "TB", "T", "TERABYTE", "TERABYTES":
 		return int64(num * 1024 * 1024 * 1024 * 1024)
 	default:
-		// 如果没有识别到单位，假设是 MB
+		// If the unit wasn't recognized, assume MB
 		return int64(num * 1024 * 1024)
 	}
 }
@@ -80,7 +80,7 @@ func (d *Downloader) DownloadISO(isoID string) error {
 	}
 	url := osInfo.DownloadURL
 
-	// 尝试解析动态 URL，失败时回退到静态 URL
+	// Try to resolve a dynamic URL, falling back to the static URL on failure
 	resolvedURL, err := resolveDownloadURL(isoID, osInfo.DownloadURL)
 	if err != nil {
 		logger.Info("ISO URL resolution failed, using fallback URL",
@@ -101,7 +101,7 @@ func (d *Downloader) DownloadISO(isoID string) error {
 	isoPath := filepath.Join(isoDir, isoID+".iso")
 	tmpPath := isoPath + ".tmp"
 
-	// 创建HTTP客户端，支持重定向
+	// Create an HTTP client that follows redirects
 	client := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			logger.Info("Following redirect", zap.String("url", req.URL.String()))
@@ -109,7 +109,7 @@ func (d *Downloader) DownloadISO(isoID string) error {
 		},
 	}
 
-	// 首先尝试HEAD请求获取Content-Length
+	// First try a HEAD request to get the Content-Length
 	headResp, err := client.Head(url)
 	var contentLength int64 = -1
 	if err == nil {
@@ -117,7 +117,7 @@ func (d *Downloader) DownloadISO(isoID string) error {
 		headResp.Body.Close()
 		logger.Info("HEAD request Content-Length", zap.String("id", isoID), zap.Int64("contentLength", contentLength))
 	} else {
-		// 如果 HEAD 失败，尝试以 GET 探测大小
+		// If HEAD fails, try probing the size with a GET
 		gResp, err := client.Get(url)
 		if err == nil {
 			contentLength = gResp.ContentLength
@@ -126,7 +126,7 @@ func (d *Downloader) DownloadISO(isoID string) error {
 		}
 	}
 
-	// 如果仍然没有Content-Length，尝试从配置中解析
+	// If we still don't have a Content-Length, try parsing it from the config
 	if contentLength <= 0 {
 		contentLength = parseSize(osInfo.Size)
 		if contentLength > 0 {
@@ -254,7 +254,8 @@ func (d *Downloader) DownloadISO(isoID string) error {
 				break
 			}
 			if readErr != nil {
-				// 核心防护逻辑：若已下载完期望大小的全部数据，即使读取抛错（如 EOF 时的连接重置），也忽略并正常视为成功
+				// Core safeguard: if we've already downloaded the full expected size, ignore the
+				// read error (e.g. a connection reset on EOF) and treat it as a normal success
 				if contentLength > 0 && totalDownloaded >= contentLength {
 					logger.Info("Ignoring read error because file is fully downloaded", zap.String("id", isoID), zap.Error(readErr))
 					break
@@ -270,7 +271,7 @@ func (d *Downloader) DownloadISO(isoID string) error {
 		file = nil
 
 		if !downloadFailed {
-			break // 成功下载完毕，跳出重试循环
+			break // Download completed successfully, exit the retry loop
 		}
 
 		logger.Info("Download interrupted, preparing to retry/resume", zap.String("id", isoID), zap.Int("retry", retry))
