@@ -94,8 +94,10 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 		newState = "running"
 		eventType = common.EventVMStarted
 		changed = true
-		
-		// 若当前为光盘引导安装，等待 1 秒（确保进入 GRUB/SYSLINUX 引导界面），自动模拟回车键以确认默认安装选项，避免用户等待超时或手动选择
+
+		// If this is a CD-boot install, wait 1 second (to make sure we've reached the GRUB/SYSLINUX
+		// boot screen) and auto-simulate an Enter keystroke to confirm the default install option,
+		// so the user doesn't have to wait out a timeout or choose manually
 		if !vm.BootFromDisk && vm.ISO != "" {
 			logger.Info("VM started from ISO, scheduling auto-enter key stroke", zap.String("vmID", vmID))
 			go func(uid string, vID string) {
@@ -112,7 +114,8 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 		eventType = common.EventVMStopped
 		changed = true
 
-		// 智能弹出：如果处于光盘安装阶段，遇到虚拟机关机（包括 on_reboot=destroy 引发的伪关机）
+		// Smart eject: if we're in the CD install stage and the VM shuts down (including a fake
+		// shutdown triggered by on_reboot=destroy)
 		if !vm.BootFromDisk && vm.ISO != "" {
 			actualSize := libvirt.GetDiskActualSize(vm.DiskPath)
 			const minInstallBytes int64 = 512 * 1024 * 1024 // 512MB
@@ -164,13 +167,13 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 		go PublishVMEvent(eventType, vmID, name, newState)
 	}
 
-	// 在状态保存后更新启动顺序，确保 libvirt 配置与 VM 模型一致
+	// Update the boot order after saving state, so the libvirt config stays consistent with the VM model
 	if needsBootOrderUpdate {
 		logger.Info("Auto-switching to disk boot after OS installation shutdown",
 			zap.String("vmID", vmID),
 			zap.String("name", name),
 		)
-		// 重新获取 VM 引用（确保线程安全）
+		// Re-fetch the VM reference (to keep this thread-safe)
 		s.mu.Lock()
 		vmCopy := vm // vm is still valid, pointing to the map entry
 		s.mu.Unlock()
@@ -178,15 +181,15 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 		if err := libvirt.ReconfigureDomain(vmCopy); err != nil {
 			logger.Error("Failed to update boot order to disk", zap.String("vmID", vmID), zap.Error(err))
 		} else {
-			// 重新保存以确保更新后的 BootFromDisk 持久化
+			// Save again to make sure the updated BootFromDisk value is persisted
 			if err := s.saveVMs(); err != nil {
 				logger.Error("Failed to save VM after boot order update", zap.String("vmID", vmID), zap.Error(err))
 			}
-			
-			// 自动开机（接力被 on_reboot=destroy 掐断的重启过程）
+
+			// Auto-start the VM (picking up the reboot process that on_reboot=destroy cut short)
 			logger.Info("Auto-starting VM to complete the smart reboot process", zap.String("vmID", vmID))
 			go func() {
-				// 稍微等半秒，确保底层的锁完全释放
+				// Wait half a second to make sure the underlying lock is fully released
 				time.Sleep(500 * time.Millisecond)
 				if err := s.StartVM(vmID); err != nil {
 					logger.Error("Failed to auto-start VM after smart eject", zap.String("vmID", vmID), zap.Error(err))
@@ -714,7 +717,7 @@ func (s *VMService) RefreshVMStates() error {
 
 	libvirtUUIDs := make(map[string]bool, len(domains))
 
-	// 保存旧状态
+	// Save the old states
 	oldStates := make(map[string]string, len(s.vms))
 	for id, vm := range s.vms {
 		oldStates[id] = vm.State
@@ -757,7 +760,7 @@ func (s *VMService) RefreshVMStates() error {
 		}
 	}
 
-	// 收集状态变化
+	// Collect state changes
 	stateChanges := make(map[string]string, len(s.vms))
 	for id, vm := range s.vms {
 		oldState, exists := oldStates[id]
@@ -768,7 +771,7 @@ func (s *VMService) RefreshVMStates() error {
 
 	s.mu.Unlock()
 
-	// 发送状态变化事件
+	// Publish state-change events
 	for id, newState := range stateChanges {
 		s.mu.Lock()
 		vm := s.vms[id]

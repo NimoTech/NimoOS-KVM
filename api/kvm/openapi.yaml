@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: NimoOS KVM API
   version: v1
-  description: KVM虚拟机管理API
+  description: KVM virtual machine management API
 
 servers:
   - url: /v1/kvm

@@ -1,59 +1,59 @@
-# NimoOS-KVM 详解
+# NimoOS-KVM Overview
 
-NimoOS-KVM 是系统的 KVM 虚拟化管理服务，提供虚拟机生命周期管理、ISO 镜像管理、快照管理等功能。
-
----
-
-## 核心职责
-
-- 虚拟机生命周期管理（创建、启动、停止、删除、重启）
-- ISO 镜像管理（下载、删除、状态查询）
-- 快照管理（创建、删除、恢复）
-- 虚拟机配置管理（CPU、内存、磁盘大小）
-- 通过 libvirt 与 KVM 交互
+NimoOS-KVM is the system's KVM virtualization management service, providing VM lifecycle management, ISO image management, snapshot management, and related features.
 
 ---
 
-## 目录结构
+## Core Responsibilities
+
+- VM lifecycle management (create, start, stop, delete, restart)
+- ISO image management (download, delete, status query)
+- Snapshot management (create, delete, restore)
+- VM configuration management (CPU, memory, disk size)
+- Interacting with KVM through libvirt
+
+---
+
+## Directory Structure
 
 ```
 NimoOS-KVM/
-├── main.go                  # 启动入口
-├── config/                  # 配置加载
-├── common/                  # 公共常量和消息定义
-├── model/                   # 数据模型
+├── main.go                  # Entry point
+├── config/                  # Configuration loading
+├── common/                  # Shared constants and message definitions
+├── model/                   # Data models
 ├── internal/
-│   ├── libvirt/             # libvirt 封装
-│   └── iso/                 # ISO 下载管理
-├── service/                 # 业务逻辑
-├── route/                   # API 路由
-├── api/                     # OpenAPI 定义
-└── build/                   # 构建和部署文件
+│   ├── libvirt/             # libvirt wrapper
+│   └── iso/                 # ISO download management
+├── service/                 # Business logic
+├── route/                   # API routes
+├── api/                     # OpenAPI definitions
+└── build/                   # Build and deployment files
 ```
 
 ---
 
-## 配置
+## Configuration
 
 ```ini
 [common]
 RuntimePath = /var/run/nimoos
 
 [server]
-KVMPort = 0                   # 0 表示自动分配
-LibvirtURI = qemu:///system   # libvirt 连接地址
-StoragePath = /DATA/KVM       # 存储路径
-NetworkBridge = virbr0        # 网络桥接
-DefaultVCPU = 2               # 默认 CPU 核心数
-DefaultMemory = 2048          # 默认内存（MB）
-DefaultDiskSize = 32          # 默认磁盘大小（GB）
+KVMPort = 0                   # 0 means auto-assign
+LibvirtURI = qemu:///system   # libvirt connection URI
+StoragePath = /DATA/KVM       # Storage path
+NetworkBridge = virbr0        # Network bridge
+DefaultVCPU = 2               # Default CPU core count
+DefaultMemory = 2048          # Default memory (MB)
+DefaultDiskSize = 32          # Default disk size (GB)
 ```
 
 ---
 
-## 技术栈
+## Tech Stack
 
-- **框架**：Gin
-- **虚拟化**：libvirt (go-libvirt)
-- **依赖注入**：Uber FX
-- **systemd 集成**：coreos/go-systemd
+- **Framework**: Gin
+- **Virtualization**: libvirt (go-libvirt)
+- **Dependency injection**: Uber FX
+- **systemd integration**: coreos/go-systemd

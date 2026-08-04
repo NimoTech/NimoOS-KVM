@@ -140,19 +140,19 @@ func EnsureBridgeForInterface(iface string) (string, error) {
 		return "", fmt.Errorf("failed to read %s: %w", interfacesPath, err)
 	}
 
-	// 检查是否已配置该网桥
+	// Check whether the bridge is already configured
 	bridgeBlock := fmt.Sprintf("iface %s inet", bridgeName)
 	if strings.Contains(string(data), bridgeBlock) {
 		return bridgeName, nil
 	}
 
-	// 解析原网卡配置
+	// Parse the original interface's configuration
 	config, err := parseInterfaceConfig(string(data), iface)
 	if err != nil {
 		return "", fmt.Errorf("failed to parse interface config for %s: %w", iface, err)
 	}
 
-	// 生成新的 interfaces 内容并写入
+	// Generate the new interfaces content and write it out
 	newData := rewriteInterfacesForBridge(string(data), iface, bridgeName, config)
 	backupPath := interfacesPath + ".nimoos.bak"
 	_ = os.WriteFile(backupPath, data, 0644)
@@ -160,7 +160,7 @@ func EnsureBridgeForInterface(iface string) (string, error) {
 		return "", fmt.Errorf("failed to write %s: %w", interfacesPath, err)
 	}
 
-	// 重启 networking 服务使配置生效（同时处理静态 IP 和 DHCP）
+	// Restart the networking service so the config takes effect (handles both static IP and DHCP)
 	if _, err := RunCommand("systemctl restart networking"); err != nil {
 		return "", fmt.Errorf("failed to restart networking: %w", err)
 	}

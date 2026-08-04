@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// resolveDownloadURL 根据 OS ID 解析最新的下载 URL。
-// fallbackURL 在解析失败时作为兜底返回。
+// resolveDownloadURL resolves the latest download URL for the given OS ID.
+// fallbackURL is returned as a safety net when resolution fails.
 func resolveDownloadURL(osID, fallbackURL string) (string, error) {
 	resolver, ok := osURLResolvers[osID]
 	if !ok {
@@ -17,7 +17,7 @@ func resolveDownloadURL(osID, fallbackURL string) (string, error) {
 	return resolver(fallbackURL)
 }
 
-// osURLResolvers 各发行版的解析函数映射表
+// osURLResolvers maps each distro to its resolver function
 var osURLResolvers = map[string]func(fallbackURL string) (string, error){
 	"debian-13":       resolveDebianURL,
 	"ubuntu-2404":     resolveUbuntuURL,
@@ -27,7 +27,7 @@ var osURLResolvers = map[string]func(fallbackURL string) (string, error){
 	"arch":            resolveArchURL,
 }
 
-// fetchAndReadLines 请求 URL 并返回按行分割的文本内容
+// fetchAndReadLines requests the URL and returns its content split into lines
 func fetchAndReadLines(url string) ([]string, error) {
 	resp, err := http.Get(url)
 	if err != nil {
@@ -47,7 +47,7 @@ func fetchAndReadLines(url string) ([]string, error) {
 	return strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n"), nil
 }
 
-// resolveDebianURL 从 Debian CD 镜像 SHA256SUMS 中解析最新的 netinst ISO 文件名
+// resolveDebianURL resolves the latest netinst ISO filename from the Debian CD image SHA256SUMS
 func resolveDebianURL(fallbackURL string) (string, error) {
 	const checksumURL = "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/SHA256SUMS"
 	const baseURL = "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/"
@@ -70,7 +70,7 @@ func resolveDebianURL(fallbackURL string) (string, error) {
 	return fallbackURL, fmt.Errorf("could not find debian netinst ISO in SHA256SUMS")
 }
 
-// resolveUbuntuURL 从 Ubuntu releases SHA256SUMS 中解析最新的 desktop ISO 文件名
+// resolveUbuntuURL resolves the latest desktop ISO filename from the Ubuntu releases SHA256SUMS
 func resolveUbuntuURL(fallbackURL string) (string, error) {
 	const checksumURL = "https://releases.ubuntu.com/24.04/SHA256SUMS"
 	const baseURL = "https://releases.ubuntu.com/24.04/"
@@ -100,7 +100,7 @@ func resolveUbuntuURL(fallbackURL string) (string, error) {
 	return fallbackURL, fmt.Errorf("could not find ubuntu desktop ISO in SHA256SUMS")
 }
 
-// resolveAlpineURL 从 Alpine latest-stable 的 latest-releases.yaml 中解析最新的 standard ISO 文件名
+// resolveAlpineURL resolves the latest standard ISO filename from Alpine latest-stable's latest-releases.yaml
 func resolveAlpineURL(fallbackURL string) (string, error) {
 	const yamlURL = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/latest-releases.yaml"
 	const baseURL = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/"
@@ -128,7 +128,7 @@ func resolveAlpineURL(fallbackURL string) (string, error) {
 	return fallbackURL, fmt.Errorf("could not find alpine standard ISO in latest-releases.yaml")
 }
 
-// resolveFreeBSDURL 从 FreeBSD 14.4 到 14.9 取最新可用的 disc1 ISO 文件名
+// resolveFreeBSDURL takes the latest available disc1 ISO filename from FreeBSD 14.4 through 14.9
 func resolveFreeBSDURL(fallbackURL string) (string, error) {
 	var latestURL string
 	for minor := 4; minor <= 9; minor++ {
@@ -171,7 +171,7 @@ func resolveFreeBSDURL(fallbackURL string) (string, error) {
 	return fallbackURL, fmt.Errorf("could not find any available FreeBSD 14.x version")
 }
 
-// resolveCentOSURL 从 CentOS Stream SHA256SUM 中解析最新的 dvd1 ISO 文件名
+// resolveCentOSURL resolves the latest dvd1 ISO filename from the CentOS Stream SHA256SUM
 func resolveCentOSURL(fallbackURL string) (string, error) {
 	const checksumURL = "https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/iso/SHA256SUM"
 	const baseURL = "https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/iso/"
@@ -195,7 +195,7 @@ func resolveCentOSURL(fallbackURL string) (string, error) {
 	return fallbackURL, fmt.Errorf("could not find centos stream dvd1 ISO in SHA256SUM")
 }
 
-// resolveArchURL 从 Arch Linux sha256sums.txt 中解析最新的 ISO 文件名
+// resolveArchURL resolves the latest ISO filename from the Arch Linux sha256sums.txt
 func resolveArchURL(fallbackURL string) (string, error) {
 	const checksumURL = "https://geo.mirror.pkgbuild.com/iso/latest/sha256sums.txt"
 	const baseURL = "https://geo.mirror.pkgbuild.com/iso/latest/"

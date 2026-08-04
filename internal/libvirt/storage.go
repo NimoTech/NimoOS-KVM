@@ -128,8 +128,8 @@ func GetDiskUsagePercent(diskPath string, diskSizeGB int) float64 {
 	return percent
 }
 
-// GetDiskActualSize 返回磁盘实际占用字节数（actual-size）。
-// 通过 qemu-img info 获取，无需百分比转换，精度更高。
+// GetDiskActualSize returns the disk's actual usage in bytes (actual-size).
+// Obtained via qemu-img info, which avoids the percentage conversion and is more precise.
 func GetDiskActualSize(diskPath string) int64 {
 	if diskPath == "" {
 		return 0
