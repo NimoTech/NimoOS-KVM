@@ -3,7 +3,7 @@ module github.com/NimoTech/NimoOS-KVM
 go 1.22
 
 require (
-	github.com/NimoTech/NimoOS-Common v0.0.0
+	github.com/NimoTech/NimoOS-Common v1.9.4-alpha2
 	github.com/coreos/go-systemd v0.0.0-20191104093116-d3cd4ed1dbcf
 	github.com/deepmap/oapi-codegen v1.16.3
 	github.com/getkin/kin-openapi v0.118.0
@@ -110,4 +110,3 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace github.com/NimoTech/NimoOS-Common => ../NimoOS-Common
