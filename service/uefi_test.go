@@ -40,6 +40,9 @@ func installHooks(t *testing.T, h TestHooks) {
 	if h.StartDomainByUUID == nil {
 		h.StartDomainByUUID = fail("StartDomainByUUID")
 	}
+	if h.EjectCDROM == nil {
+		h.EjectCDROM = fail("EjectCDROM")
+	}
 	if h.ReconfigureDomain == nil {
 		h.ReconfigureDomain = func(*model.VM) (func() (string, error), error) {
 			t.Error("ReconfigureDomain should not be called")
@@ -528,12 +531,19 @@ func TestStaleShutdownAfterSameISORemountedThroughUpdates(t *testing.T) {
 
 func TestSetBootFromDiskCountsAChange(t *testing.T) {
 	useTempStorage(t)
-	installHooks(t, TestHooks{UpdateDomainBootOrder: func(string, bool) error { return nil }})
+	ejected := make(chan string, 1)
+	installHooks(t, TestHooks{
+		UpdateDomainBootOrder: func(string, bool) error { return nil },
+		EjectCDROM:            func(uuid string) error { ejected <- uuid; return nil },
+	})
 	s := NewVMServiceForTest(installedFromCD)
 	if err := s.SetBootFromDisk("vm1", true); err != nil {
 		t.Fatal(err)
 	}
 	if !s.vms["vm1"].BootFromDisk || s.mediaRev["vm1"] != 1 {
 		t.Fatalf("model %+v rev %d", s.vms["vm1"], s.mediaRev["vm1"])
+	}
+	if uuid := <-ejected; uuid != "uuid-1" {
+		t.Fatalf("ejected %q", uuid)
 	}
 }

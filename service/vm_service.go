@@ -1005,7 +1005,7 @@ func (s *VMService) SetBootFromDisk(id string, bootFromDisk bool) error {
 	if bootFromDisk {
 		// Dynamically eject CDROM so that the next internal soft reboot skips the empty CDROM drive
 		go func() {
-			if err := libvirt.EjectCDROM(vmUUID); err != nil {
+			if err := ejectCDROM(vmUUID); err != nil {
 				logger.Error("Failed to dynamically eject CDROM in SetBootFromDisk", zap.Error(err))
 			}
 		}()

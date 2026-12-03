@@ -73,8 +73,9 @@ type UEFIStatus struct {
 	LibvirtVersion string   `json:"libvirtVersion,omitempty"`
 	// NvramTemplateFormat is the template format new Linux UEFI VMs would get.
 	NvramTemplateFormat string `json:"nvramTemplateFormat,omitempty"`
-	// Remote is true when libvirt runs on another host: availability is then
-	// assumed, not checked.
+	// Remote is true when the daemon's firmware files are not visible to this
+	// service (remote libvirt, or firmware_files=remote): availability is
+	// then assumed, not checked.
 	Remote bool `json:"remote,omitempty"`
 }
 
@@ -389,7 +390,7 @@ func GetUEFIStatus() UEFIStatus {
 			Available:           true,
 			WindowsAvailable:    true,
 			Remote:              true,
-			Reason:              "libvirt runs on another host; UEFI firmware there is not checked until a VM starts",
+			Reason:              "the libvirt daemon's firmware files are not visible to this service (remote libvirt, or firmware_files=remote); UEFI firmware is not checked until a VM starts",
 			LibvirtVersion:      FormatLibvirtVersion(version),
 			NvramTemplateFormat: remoteUEFIFirmware(false, version).TemplateFormat,
 		}

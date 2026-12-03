@@ -157,9 +157,10 @@ components:
         remote:
           type: boolean
           description: >-
-            libvirt runs on another host. UEFI is then reported available
-            without checking; the daemon reports missing firmware when a VM
-            starts.
+            The libvirt daemon's firmware files are not visible to this
+            service (remote libvirt, or firmware_files=remote). UEFI is then
+            reported available without checking; the daemon reports missing
+            firmware when a VM starts.
 
     CreateVMRequest:
       type: object
