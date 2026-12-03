@@ -11,11 +11,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"github.com/NimoTech/NimoOS-KVM/common"
 	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/libvirt/libvirt-go"
 )
+
+func TestMain(m *testing.M) {
+	logger.LogInitConsoleOnly()
+	os.Exit(m.Run())
+}
 
 const (
 	libvirt9_0   uint32 = 9000000  // Debian 12 (bookworm)
@@ -750,7 +756,12 @@ func (f *fakeDomain) fail(op string) error {
 	}
 	return nil
 }
-func (f *fakeDomain) Name() (string, error)        { return f.name, nil }
+func (f *fakeDomain) Name() (string, error) {
+	if err := f.fail("name"); err != nil {
+		return "", err
+	}
+	return f.name, nil
+}
 func (f *fakeDomain) InactiveXML() (string, error) { return f.xml, nil }
 func (f *fakeDomain) Define(x string) error {
 	if err := f.fail("define"); err != nil {
@@ -813,6 +824,19 @@ func TestReconfigure(t *testing.T) {
 		d.name = "renamed-elsewhere"
 		d.failOn["rename"] = 2
 		if name, err := rollback(d); err == nil || name != "renamed-elsewhere" {
+			t.Fatalf("name=%q err=%v", name, err)
+		}
+	})
+
+	t.Run("a name that cannot be read back is reported as unknown", func(t *testing.T) {
+		d := newFakeDomain()
+		rollback, err := reconfigure(d, vm, generateFake)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.failOn["rename"] = 2
+		d.failOn["name"] = 2
+		if name, err := rollback(d); err == nil || name != "" {
 			t.Fatalf("name=%q err=%v", name, err)
 		}
 	})
@@ -1008,19 +1032,21 @@ func TestConvertToQcow2(t *testing.T) {
 }
 
 func TestRemoteLibvirt(t *testing.T) {
-	old := config.LibvirtURI
-	t.Cleanup(func() { config.LibvirtURI = old })
-
 	for uri, local := range map[string]bool{
-		"":                           true,
-		"qemu:///system":             true,
-		"qemu:///session":            true,
-		"qemu+ssh://host/system":     false,
-		"qemu+tcp://10.0.0.2/system": false,
+		"":                                   true,
+		"qemu:///system":                     true,
+		"qemu:///session":                    true,
+		"qemu+unix:///system?socket=/run/x":  true,
+		"test:///default":                    true,
+		"qemu+ssh://host/system":             false,
+		"qemu+ssh://localhost/system":        false,
+		"qemu+tcp://10.0.0.2/system":         false,
+		"qemu+tls://host.example.com/system": false,
+		"qemu://host/system":                 false,
+		"::not a uri":                        false,
 	} {
-		config.LibvirtURI = uri
-		if got := isLocalLibvirt(); got != local {
-			t.Errorf("isLocalLibvirt(%q) = %v, want %v", uri, got, local)
+		if got := isLocalURI(uri); got != local {
+			t.Errorf("isLocalURI(%q) = %v, want %v", uri, got, local)
 		}
 	}
 
@@ -1029,5 +1055,61 @@ func TestRemoteLibvirt(t *testing.T) {
 	}
 	if fw := remoteUEFIFirmware(true, libvirt10_10); fw.Loader != codeMsFd || fw.NvramTemplate != varsMsQcow2 {
 		t.Errorf("remote 10.10 Windows: %+v", fw)
+	}
+}
+
+// PrepareDomainForStart end to end against libvirt's in-process test driver:
+// a 9.0-style domain whose qcow2 template is gone gets the raw ovmf template,
+// keeps its VNC password, and nothing changes on a second run.
+func TestPrepareDomainForStartWithTestDriver(t *testing.T) {
+	oldURI, oldDir := config.LibvirtURI, ovmfDir
+	dir := t.TempDir()
+	config.LibvirtURI, ovmfDir = "test:///default", dir
+	CloseConnection()
+	t.Cleanup(func() {
+		CloseConnection()
+		config.LibvirtURI, ovmfDir = oldURI, oldDir
+	})
+	conn, err := GetConnection()
+	if err != nil {
+		t.Skipf("libvirt test driver unavailable: %v", err)
+	}
+	for _, f := range []string{"OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("firmware"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, varsRaw := filepath.Join(dir, "OVMF_CODE_4M.fd"), filepath.Join(dir, "OVMF_VARS_4M.fd")
+	dom, err := conn.DomainDefineXML(`<domain type='test'>
+  <name>prepare-test</name>
+  <memory unit='MiB'>64</memory>
+  <os>
+    <type>hvm</type>
+    <loader readonly='yes' type='pflash'>` + code + `</loader>
+    <nvram template='` + filepath.Join(dir, "OVMF_VARS_4M.qcow2") + `'>` + filepath.Join(dir, "vm_VARS.fd") + `</nvram>
+  </os>
+  <devices><graphics type='vnc' port='-1' passwd='s3cret'/></devices>
+</domain>`)
+	if err != nil {
+		t.Skipf("test driver does not accept this definition: %v", err)
+	}
+	uuid, _ := dom.GetUUIDString()
+	defer func() { _ = dom.UndefineFlags(libvirt.DOMAIN_UNDEFINE_NVRAM); dom.Free() }()
+
+	if err := PrepareDomainForStart(uuid); err != nil {
+		t.Fatal(err)
+	}
+	got, err := dom.GetXMLDesc(inactiveXMLFlags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "template='"+varsRaw+"'") {
+		t.Fatalf("template not fixed:\n%s", got)
+	}
+	if !strings.Contains(got, "passwd='s3cret'") {
+		t.Fatalf("VNC password lost:\n%s", got)
+	}
+	if err := PrepareDomainForStart(uuid); err != nil {
+		t.Fatalf("second run: %v", err)
 	}
 }

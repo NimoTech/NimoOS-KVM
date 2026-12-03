@@ -15,6 +15,7 @@ var (
 	prepareDomainForStart = libvirt.PrepareDomainForStart
 	reconfigureDomain     = libvirt.ReconfigureDomain
 	startDomainByUUID     = libvirt.StartDomainByUUID
+	updateDomainBootOrder = libvirt.UpdateDomainBootOrder
 )
 
 // isUEFIUnavailable reports whether err is (or wraps) the
@@ -32,12 +33,13 @@ type TestHooks struct {
 	PrepareDomainForStart func(uuid string) error
 	ReconfigureDomain     func(vm *model.VM) (func() (string, error), error)
 	StartDomainByUUID     func(uuid string) error
+	UpdateDomainBootOrder func(uuid string, bootFromDisk bool) error
 }
 
 // SetTestHooks installs h and returns a function that restores the previous
 // operations. Only for tests.
 func SetTestHooks(h TestHooks) (restore func()) {
-	c, p, r, st := checkUEFIFirmware, prepareDomainForStart, reconfigureDomain, startDomainByUUID
+	c, p, r, st, b := checkUEFIFirmware, prepareDomainForStart, reconfigureDomain, startDomainByUUID, updateDomainBootOrder
 	if h.CheckUEFIFirmware != nil {
 		checkUEFIFirmware = h.CheckUEFIFirmware
 	}
@@ -50,8 +52,11 @@ func SetTestHooks(h TestHooks) (restore func()) {
 	if h.StartDomainByUUID != nil {
 		startDomainByUUID = h.StartDomainByUUID
 	}
+	if h.UpdateDomainBootOrder != nil {
+		updateDomainBootOrder = h.UpdateDomainBootOrder
+	}
 	return func() {
-		checkUEFIFirmware, prepareDomainForStart, reconfigureDomain, startDomainByUUID = c, p, r, st
+		checkUEFIFirmware, prepareDomainForStart, reconfigureDomain, startDomainByUUID, updateDomainBootOrder = c, p, r, st, b
 	}
 }
 

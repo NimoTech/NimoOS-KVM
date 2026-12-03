@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -259,9 +260,35 @@ func isWindowsOS(osType string) bool {
 
 // isLocalLibvirt reports whether the service talks to the libvirt daemon on
 // this machine, so that checking firmware files here says something about
-// what libvirt will see.
+// what libvirt will see. It goes by the connection's effective URI (an empty
+// configured URI may resolve to anything through LIBVIRT_DEFAULT_URI or
+// uri_default), falling back to the configured one if libvirt is down.
 func isLocalLibvirt() bool {
-	return strings.HasPrefix(config.LibvirtURI, "qemu:///") || config.LibvirtURI == ""
+	uri := config.LibvirtURI
+	if conn, err := GetConnection(); err == nil {
+		if effective, err := conn.GetURI(); err == nil {
+			uri = effective
+		}
+	}
+	return isLocalURI(uri)
+}
+
+// isLocalURI: no transport or the unix transport, and no host, means the
+// daemon is on this machine (qemu:///system, qemu+unix:///system?socket=...).
+// Anything over a network transport counts as remote, even to localhost.
+func isLocalURI(uri string) bool {
+	if uri == "" {
+		return true
+	}
+	u, err := url.Parse(uri)
+	if err != nil {
+		return false
+	}
+	transport := ""
+	if i := strings.Index(u.Scheme, "+"); i >= 0 {
+		transport = u.Scheme[i+1:]
+	}
+	return (transport == "" || transport == "unix") && u.Host == ""
 }
 
 // hostLibvirtVersion returns the libvirt version, or 0 if libvirt cannot be
@@ -292,7 +319,10 @@ func connLibvirtVersion(conn *libvirt.Connect) uint32 {
 // or qcow2 from libvirt 10.10) and the daemon reports any problem when the VM
 // starts.
 func ResolveUEFIFirmware(osType string) (*UEFIFirmware, error) {
-	version := hostLibvirtVersion()
+	return resolveUEFIFirmwareFor(osType, hostLibvirtVersion())
+}
+
+func resolveUEFIFirmwareFor(osType string, version uint32) (*UEFIFirmware, error) {
 	if !isLocalLibvirt() {
 		return remoteUEFIFirmware(isWindowsOS(osType), version), nil
 	}
@@ -474,11 +504,13 @@ func buildUEFIFirmwareXML(fw *UEFIFirmware, libvirtVersion uint32) string {
 // NewUEFIFirmwareXML resolves the firmware for a new UEFI VM of the given OS
 // type and renders its <loader> and <nvram> elements.
 func NewUEFIFirmwareXML(osType string) (string, error) {
-	fw, err := ResolveUEFIFirmware(osType)
+	// One version for both choosing the template and writing its formats.
+	version := hostLibvirtVersion()
+	fw, err := resolveUEFIFirmwareFor(osType, version)
 	if err != nil {
 		return "", err
 	}
-	return buildUEFIFirmwareXML(fw, hostLibvirtVersion()), nil
+	return buildUEFIFirmwareXML(fw, version), nil
 }
 
 type span struct{ start, end int }
@@ -778,43 +810,46 @@ func existingUEFIOSSection(domainXML, bootOrder string) (string, error) {
 	return strings.Join(kept, "\n") + "\n    " + bootOrder + "\n  " + domainXML[fw.osCloseTag:fw.os.end], nil
 }
 
-func inactiveDomainXML(uuid string) (*libvirt.Connect, *libvirt.Domain, string, error) {
-	conn, err := GetConnection()
-	if err != nil {
-		return nil, nil, "", err
-	}
-	domain, err := conn.LookupDomainByUUIDString(uuid)
-	if err != nil {
-		return nil, nil, "", fmt.Errorf("failed to find domain: %w", err)
-	}
-	xmlDesc, err := domain.GetXMLDesc(inactiveXMLFlags)
-	if err != nil {
-		domain.Free()
-		return nil, nil, "", fmt.Errorf("failed to get domain XML: %w", err)
-	}
-	return conn, domain, xmlDesc, nil
-}
-
 // PrepareDomainForStart checks that a defined domain's UEFI firmware (if
 // any) is usable on this host and, if its NVRAM template cannot work here,
 // points it at one that can (see planUEFIStart). It only touches the
 // persistent definition, so it can also run while the VM is running (before
-// a restart). It returns a
-// *common.VMError with code UEFI_FIRMWARE_UNAVAILABLE when the VM's firmware
-// is missing. BIOS domains pass unchanged. With a remote libvirt it does
-// nothing: local files say nothing about the remote host.
+// a restart). It returns a *common.VMError with code
+// UEFI_FIRMWARE_UNAVAILABLE when the VM's firmware is missing. BIOS domains
+// pass unchanged. With a remote libvirt it does nothing: local files say
+// nothing about the remote host.
+//
+// The decision is made on the plain inactive XML, which starting a VM always
+// allowed reading; the definition with secrets (needed so redefining keeps
+// VNC/SPICE passwords) is only read when something has to change.
 func PrepareDomainForStart(uuid string) error {
 	if !isLocalLibvirt() {
 		return nil
 	}
-	conn, domain, xmlDesc, err := inactiveDomainXML(uuid)
+	conn, err := GetConnection()
 	if err != nil {
 		return err
 	}
+	domain, err := conn.LookupDomainByUUIDString(uuid)
+	if err != nil {
+		return fmt.Errorf("failed to find domain: %w", err)
+	}
 	defer domain.Free()
 
+	plainXML, err := domain.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
+	if err != nil {
+		return fmt.Errorf("failed to get domain XML: %w", err)
+	}
 	version := connLibvirtVersion(conn)
-	newXML, changed, err := planUEFIStart(xmlDesc, version, probeFile, statPresence)
+	if _, changed, err := planUEFIStart(plainXML, version, probeFile, statPresence); err != nil || !changed {
+		return err
+	}
+
+	secureXML, err := domain.GetXMLDesc(inactiveXMLFlags)
+	if err != nil {
+		return fmt.Errorf("failed to get domain XML to update its NVRAM template: %w", err)
+	}
+	newXML, changed, err := planUEFIStart(secureXML, version, probeFile, statPresence)
 	if err != nil || !changed {
 		return err
 	}

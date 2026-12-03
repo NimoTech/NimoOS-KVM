@@ -338,7 +338,7 @@ func TestSwitchToDiskBoot(t *testing.T) {
 			return noRollback, nil
 		}})
 		s := NewVMServiceForTest(installedFromCD)
-		switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso")
+		switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso", 0)
 		if err != nil || !switched {
 			t.Fatalf("switched=%v err=%v", switched, err)
 		}
@@ -355,7 +355,7 @@ func TestSwitchToDiskBoot(t *testing.T) {
 			return nil, errors.New("define failed")
 		}})
 		s := NewVMServiceForTest(installedFromCD)
-		if _, err := s.switchToDiskBoot("vm1", "/isos/x.iso"); err == nil {
+		if _, err := s.switchToDiskBoot("vm1", "/isos/x.iso", 0); err == nil {
 			t.Fatal("expected an error")
 		}
 		if got := *s.vms["vm1"]; got != installedFromCD {
@@ -368,11 +368,27 @@ func TestSwitchToDiskBoot(t *testing.T) {
 		changed := installedFromCD
 		changed.ISO = "/isos/other.iso"
 		s := NewVMServiceForTest(changed)
-		switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso")
+		switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso", 0)
 		if err != nil || switched {
 			t.Fatalf("switched=%v err=%v", switched, err)
 		}
 		if got := *s.vms["vm1"]; got != changed {
+			t.Fatalf("model changed: %+v", got)
+		}
+	})
+
+	t.Run("the same ISO put back in meanwhile is not ejected", func(t *testing.T) {
+		installHooks(t, TestHooks{}) // ReconfigureDomain fails the test if called
+		s := NewVMServiceForTest(installedFromCD)
+		observedRev := s.mediaRev["vm1"]
+		// PUT boot-from-disk, then PUT the same ISO again: two media changes.
+		s.bumpMediaRev("vm1")
+		s.bumpMediaRev("vm1")
+		switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso", observedRev)
+		if err != nil || switched {
+			t.Fatalf("switched=%v err=%v", switched, err)
+		}
+		if got := *s.vms["vm1"]; got != installedFromCD {
 			t.Fatalf("model changed: %+v", got)
 		}
 	})
@@ -382,7 +398,7 @@ func TestSwitchToDiskBoot(t *testing.T) {
 		running := installedFromCD
 		running.State = "running"
 		s := NewVMServiceForTest(running)
-		switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso")
+		switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso", 0)
 		if err != nil || switched {
 			t.Fatalf("switched=%v err=%v", switched, err)
 		}
@@ -408,4 +424,74 @@ func TestRestartPrepareRunsUnderTheServiceLock(t *testing.T) {
 	}})
 	s = NewVMServiceForTest(running)
 	requireCode(t, s.RestartVM("vm1"), common.ErrCodeUEFIFirmwareUnavailable)
+}
+
+func TestUpdateVMCountsMediaChanges(t *testing.T) {
+	useTempStorage(t)
+	installHooks(t, TestHooks{ReconfigureDomain: func(*model.VM) (func() (string, error), error) { return noRollback, nil }})
+	s := NewVMServiceForTest(installedFromCD)
+
+	if _, err := s.UpdateVM("vm1", &model.VM{VCPU: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if s.mediaRev["vm1"] != 0 {
+		t.Fatal("a vCPU change is not a media change")
+	}
+	if _, err := s.UpdateVM("vm1", &model.VM{ISO: "/isos/x.iso"}); err != nil {
+		t.Fatal(err)
+	}
+	if s.mediaRev["vm1"] != 0 {
+		t.Fatal("setting the same ISO changes nothing")
+	}
+	if _, err := s.UpdateVM("vm1", &model.VM{BootFromDisk: true}); err != nil {
+		t.Fatal(err)
+	}
+	if s.mediaRev["vm1"] != 1 {
+		t.Fatalf("media change not counted: %d", s.mediaRev["vm1"])
+	}
+}
+
+func TestSetBootFromDisk(t *testing.T) {
+	t.Run("commits under the lock after libvirt accepted it", func(t *testing.T) {
+		useTempStorage(t)
+		var s *VMService
+		installHooks(t, TestHooks{UpdateDomainBootOrder: func(uuid string, disk bool) error {
+			if s.mu.TryLock() {
+				s.mu.Unlock()
+				t.Error("UpdateDomainBootOrder ran without s.mu")
+			}
+			if s.vms["vm1"].BootFromDisk {
+				t.Error("model changed before libvirt accepted the new order")
+			}
+			return nil
+		}})
+		s = NewVMServiceForTest(stoppedUEFI)
+		if err := s.SetBootFromDisk("vm1", false); err != nil {
+			t.Fatal(err)
+		}
+		if s.mediaRev["vm1"] != 0 {
+			t.Fatal("unchanged boot order counted as a change")
+		}
+	})
+
+	t.Run("failure leaves the model alone", func(t *testing.T) {
+		useTempStorage(t)
+		installHooks(t, TestHooks{UpdateDomainBootOrder: func(string, bool) error { return errors.New("define failed") }})
+		s := NewVMServiceForTest(installedFromCD)
+		if err := s.SetBootFromDisk("vm1", true); err == nil {
+			t.Fatal("expected an error")
+		}
+		if got := *s.vms["vm1"]; got != installedFromCD || s.mediaRev["vm1"] != 0 {
+			t.Fatalf("model changed: %+v rev=%d", got, s.mediaRev["vm1"])
+		}
+	})
+}
+
+func TestRestartOfStoppedVMChangesNothing(t *testing.T) {
+	useTempStorage(t)
+	installHooks(t, TestHooks{}) // PrepareDomainForStart fails the test if called
+	s := NewVMServiceForTest(stoppedUEFI)
+	if err := s.RestartVM("vm1"); err == nil {
+		t.Fatal("expected an error")
+	}
 }

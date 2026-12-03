@@ -27,6 +27,11 @@ type VMService struct {
 	// saveMu serialises saveVMs, so snapshots reach disk in the order they
 	// were taken and an older one never overwrites a newer one.
 	saveMu sync.Mutex
+	// mediaRev counts changes to each VM's boot media (ISO, boot order),
+	// under mu. The automatic switch to disk boot only acts if nothing
+	// changed since the shutdown it reacts to, even if the same ISO path was
+	// put back in meanwhile.
+	mediaRev map[string]uint64
 }
 
 func NewVMService() *VMService {
@@ -84,6 +89,7 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 	changed := false
 	needsBootOrderUpdate := false
 	observedISO := ""
+	var observedRev uint64
 	name := ""
 
 	isReboot := event == -1
@@ -135,6 +141,7 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 				// still has the ISO seen here.
 				needsBootOrderUpdate = true
 				observedISO = vm.ISO
+				observedRev = s.mediaRev[vmID]
 			}
 		}
 	case libvirtapi.DOMAIN_EVENT_SUSPENDED:
@@ -180,7 +187,7 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 			zap.String("vmID", vmID),
 			zap.String("name", name),
 		)
-		switched, err := s.switchToDiskBoot(vmID, observedISO)
+		switched, err := s.switchToDiskBoot(vmID, observedISO, observedRev)
 		if err != nil {
 			logger.Error("Failed to update boot order to disk", zap.String("vmID", vmID), zap.Error(err))
 		} else if !switched {
@@ -211,12 +218,13 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 // ISO (say the user started it, or put in another ISO, meanwhile) it does
 // nothing and reports false; the model keeps its ISO, so the next shutdown
 // decides again.
-func (s *VMService) switchToDiskBoot(vmID, observedISO string) (bool, error) {
+func (s *VMService) switchToDiskBoot(vmID, observedISO string, observedRev uint64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	current, ok := s.vms[vmID]
-	if !ok || current.State != "stopped" || current.BootFromDisk || current.ISO == "" || current.ISO != observedISO {
+	if !ok || current.State != "stopped" || current.BootFromDisk || current.ISO == "" ||
+		current.ISO != observedISO || s.mediaRev[vmID] != observedRev {
 		return false, nil
 	}
 	updated := *current
@@ -227,7 +235,16 @@ func (s *VMService) switchToDiskBoot(vmID, observedISO string) (bool, error) {
 		return false, err
 	}
 	*current = updated
+	s.bumpMediaRev(vmID)
 	return true, nil
+}
+
+// bumpMediaRev records a change to a VM's boot media. Caller holds s.mu.
+func (s *VMService) bumpMediaRev(vmID string) {
+	if s.mediaRev == nil {
+		s.mediaRev = make(map[string]uint64)
+	}
+	s.mediaRev[vmID]++
 }
 
 func (s *VMService) loadVMs() {
@@ -528,14 +545,21 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 	}
 
 	*existingVM = updated
+	if updated.ISO != previous.ISO || updated.BootFromDisk != previous.BootFromDisk {
+		s.bumpMediaRev(id)
+	}
 	result := updated
 	if err := s.saveVMsLocked(); err != nil {
 		// Undo both sides, so the VM stays as it was everywhere.
 		*existingVM = previous
 		if name, rbErr := rollback(); rbErr != nil {
 			// The domain keeps the new settings, under whatever name the
-			// rollback left it; so does the model.
-			updated.Name = name
+			// rollback left it (read back from libvirt; "" if it could not
+			// be read, then the requested one is the best guess); so does
+			// the model.
+			if name != "" {
+				updated.Name = name
+			}
 			*existingVM = updated
 			s.mu.Unlock()
 			logger.Error("Failed to save VM state and to roll back the domain", zap.String("vmID", id), zap.Error(err), zap.NamedError("rollbackError", rbErr))
@@ -704,6 +728,10 @@ func (s *VMService) RestartVMWithForce(id string, force bool) error {
 	// a no-op).
 	s.mu.Lock()
 	if vm, ok := s.vms[id]; ok {
+		if vm.State != "running" && vm.State != "paused" {
+			s.mu.Unlock()
+			return fmt.Errorf("Failed to stop VM for restart")
+		}
 		if err := prepareDomainForStart(vm.UUID); err != nil {
 			s.mu.Unlock()
 			logger.Error("Not restarting VM: it could not start again", zap.String("vmID", id), zap.Error(err))
@@ -955,12 +983,18 @@ func (s *VMService) SetBootFromDisk(id string, bootFromDisk bool) error {
 		return fmt.Errorf("VM not found")
 	}
 
-	vm.BootFromDisk = bootFromDisk
-	s.mu.Unlock()
-
-	if err := libvirt.UpdateDomainBootOrder(vm.UUID, bootFromDisk); err != nil {
+	// Under s.mu, like UpdateVM, StartVM's NVRAM fix and the automatic
+	// switch to disk boot, all of which redefine the domain; the model is
+	// changed only once libvirt accepted the new order.
+	if err := updateDomainBootOrder(vm.UUID, bootFromDisk); err != nil {
+		s.mu.Unlock()
 		return err
 	}
+	if vm.BootFromDisk != bootFromDisk {
+		vm.BootFromDisk = bootFromDisk
+		s.bumpMediaRev(id)
+	}
+	s.mu.Unlock()
 
 	if bootFromDisk {
 		// Dynamically eject CDROM so that the next internal soft reboot skips the empty CDROM drive

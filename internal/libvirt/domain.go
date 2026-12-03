@@ -8,9 +8,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/libvirt/libvirt-go"
+	"go.uber.org/zap"
 )
 
 func CreateDomain(vm *model.VM) error {
@@ -743,13 +745,31 @@ type domainOps interface {
 type libvirtDomainOps struct {
 	conn   *libvirt.Connect
 	domain *libvirt.Domain
+	uuid   string
 }
 
-func (o libvirtDomainOps) Name() (string, error) { return o.domain.GetName() }
+// Name looks the domain up again: a handle's name is cached and does not see
+// a rename made elsewhere.
+func (o libvirtDomainOps) Name() (string, error) {
+	d, err := o.conn.LookupDomainByUUIDString(o.uuid)
+	if err != nil {
+		return "", err
+	}
+	defer d.Free()
+	return d.GetName()
+}
 
-// InactiveXML includes secrets, so redefining from it keeps them.
+// InactiveXML includes secrets, so redefining from it keeps them. Without
+// permission to read secrets it falls back to the plain definition, as
+// regenerating from the model always did; a rollback then cannot restore
+// passwords set outside this service.
 func (o libvirtDomainOps) InactiveXML() (string, error) {
-	return o.domain.GetXMLDesc(inactiveXMLFlags)
+	x, err := o.domain.GetXMLDesc(inactiveXMLFlags)
+	if err == nil {
+		return x, nil
+	}
+	logger.Error("Cannot read the domain definition with secrets; using the plain one", zap.String("uuid", o.uuid), zap.Error(err))
+	return o.domain.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
 }
 func (o libvirtDomainOps) Define(xml string) error {
 	d, err := o.conn.DomainDefineXML(xml)
@@ -770,7 +790,7 @@ func withDomainOps(uuid string, fn func(domainOps) error) error {
 		return fmt.Errorf("failed to find domain: %w", err)
 	}
 	defer domain.Free()
-	return fn(libvirtDomainOps{conn: conn, domain: domain})
+	return fn(libvirtDomainOps{conn: conn, domain: domain, uuid: uuid})
 }
 
 // ReconfigureDomain redefines vm's domain from the VM model. If the rename
@@ -779,8 +799,9 @@ func withDomainOps(uuid string, fn func(domainOps) error) error {
 //
 // On success it returns a rollback that restores the previous definition
 // and name, for callers whose own commit fails afterwards. Rollback returns
-// the domain's name afterwards, which is the new name if it could not even
-// rename it back: on error the domain keeps the new settings under that name.
+// the domain's name afterwards as read back from libvirt (the new name if it
+// could not even rename it back); on error the domain keeps the new settings
+// under that name, and "" means the name could not be read.
 func ReconfigureDomain(vm *model.VM) (rollback func() (string, error), err error) {
 	var undo func(domainOps) (string, error)
 	if err := withDomainOps(vm.UUID, func(ops domainOps) error {
@@ -791,7 +812,7 @@ func ReconfigureDomain(vm *model.VM) (rollback func() (string, error), err error
 		return nil, err
 	}
 	return func() (string, error) {
-		name := vm.Name
+		name := ""
 		err := withDomainOps(vm.UUID, func(ops domainOps) error {
 			var err error
 			name, err = undo(ops)
@@ -834,22 +855,19 @@ func reconfigure(ops domainOps, vm *model.VM, generate func(*model.VM, string) (
 		renamed = true
 	}
 
-	// actualName reads the name back after a failed step, falling back to
-	// the name the step should have left.
-	actualName := func(ops domainOps, expected string) string {
-		if name, err := ops.Name(); err == nil {
-			return name
-		}
-		return expected
+	// actualName reads the name back after a failed step; "" if it cannot.
+	actualName := func(ops domainOps) string {
+		name, _ := ops.Name()
+		return name
 	}
 	return func(ops domainOps) (string, error) {
 		if renamed {
 			if err := ops.Rename(origName); err != nil {
-				return actualName(ops, vm.Name), fmt.Errorf("failed to rename domain back to %q: %w", origName, err)
+				return actualName(ops), fmt.Errorf("failed to rename domain back to %q: %w", origName, err)
 			}
 		}
 		if err := ops.Define(origXML); err != nil {
-			return actualName(ops, origName), fmt.Errorf("failed to restore previous domain configuration: %w", err)
+			return actualName(ops), fmt.Errorf("failed to restore previous domain configuration: %w", err)
 		}
 		return origName, nil
 	}, nil
