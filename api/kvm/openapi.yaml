@@ -154,6 +154,12 @@ components:
           type: string
           enum: [raw, qcow2]
           description: NVRAM template format new UEFI VMs get (qcow2 needs libvirt 10.10.0 or later)
+        remote:
+          type: boolean
+          description: >-
+            libvirt runs on another host. UEFI is then reported available
+            without checking; the daemon reports missing firmware when a VM
+            starts.
 
     CreateVMRequest:
       type: object

@@ -83,6 +83,7 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 	var eventType string
 	changed := false
 	needsBootOrderUpdate := false
+	observedISO := ""
 	name := ""
 
 	isReboot := event == -1
@@ -130,8 +131,10 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 					zap.Int64("actualSizeBytes", actualSize),
 				)
 				// The model is switched only once libvirt accepted the
-				// new boot order (switchToDiskBoot).
+				// new boot order (switchToDiskBoot), and only if the VM
+				// still has the ISO seen here.
 				needsBootOrderUpdate = true
+				observedISO = vm.ISO
 			}
 		}
 	case libvirtapi.DOMAIN_EVENT_SUSPENDED:
@@ -177,7 +180,7 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 			zap.String("vmID", vmID),
 			zap.String("name", name),
 		)
-		switched, err := s.switchToDiskBoot(vmID)
+		switched, err := s.switchToDiskBoot(vmID, observedISO)
 		if err != nil {
 			logger.Error("Failed to update boot order to disk", zap.String("vmID", vmID), zap.Error(err))
 		} else if !switched {
@@ -201,18 +204,19 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 	}
 }
 
-// switchToDiskBoot moves a VM that finished installing from CD boot to disk
-// boot. It redefines the domain from a copy and commits the model only after
-// libvirt accepted it, all under s.mu, so a start, update or restart cannot
-// interleave. If the VM is no longer a stopped CD-boot VM (say the user
-// started it meanwhile) it does nothing and reports false; the model still
-// has the ISO, so the next shutdown tries again.
-func (s *VMService) switchToDiskBoot(vmID string) (bool, error) {
+// switchToDiskBoot moves a VM that finished installing from observedISO to
+// disk boot. It redefines the domain from a copy and commits the model only
+// after libvirt accepted it, all under s.mu, so a start, update or restart
+// cannot interleave. If the VM is no longer a stopped CD-boot VM with that
+// ISO (say the user started it, or put in another ISO, meanwhile) it does
+// nothing and reports false; the model keeps its ISO, so the next shutdown
+// decides again.
+func (s *VMService) switchToDiskBoot(vmID, observedISO string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	current, ok := s.vms[vmID]
-	if !ok || current.State != "stopped" || current.BootFromDisk || current.ISO == "" {
+	if !ok || current.State != "stopped" || current.BootFromDisk || current.ISO == "" || current.ISO != observedISO {
 		return false, nil
 	}
 	updated := *current
@@ -694,17 +698,14 @@ func (s *VMService) RestartVM(id string) error {
 
 func (s *VMService) RestartVMWithForce(id string, force bool) error {
 	// Check, and if needed fix, the persistent definition before stopping,
-	// so a restart does not turn into a stop. StartVM repeats it afterwards
-	// (by then a no-op).
+	// so a restart does not turn into a stop. It runs under s.mu, like
+	// UpdateVM and switchToDiskBoot, so it cannot write back a definition
+	// one of them has just replaced. StartVM repeats it afterwards (by then
+	// a no-op).
 	s.mu.Lock()
-	vm, ok := s.vms[id]
-	var uuid string
-	if ok {
-		uuid = vm.UUID
-	}
-	s.mu.Unlock()
-	if ok {
-		if err := prepareDomainForStart(uuid); err != nil {
+	if vm, ok := s.vms[id]; ok {
+		if err := prepareDomainForStart(vm.UUID); err != nil {
+			s.mu.Unlock()
 			logger.Error("Not restarting VM: it could not start again", zap.String("vmID", id), zap.Error(err))
 			if isUEFIUnavailable(err) {
 				return err
@@ -712,6 +713,7 @@ func (s *VMService) RestartVMWithForce(id string, force bool) error {
 			return fmt.Errorf("Failed to restart VM: %w", err)
 		}
 	}
+	s.mu.Unlock()
 
 	if err := s.StopVM(id); err != nil {
 		return fmt.Errorf("Failed to stop VM for restart")

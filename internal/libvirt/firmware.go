@@ -72,6 +72,9 @@ type UEFIStatus struct {
 	LibvirtVersion string   `json:"libvirtVersion,omitempty"`
 	// NvramTemplateFormat is the template format new Linux UEFI VMs would get.
 	NvramTemplateFormat string `json:"nvramTemplateFormat,omitempty"`
+	// Remote is true when libvirt runs on another host: availability is then
+	// assumed, not checked.
+	Remote bool `json:"remote,omitempty"`
 }
 
 // fileProbe reports whether path is a usable (regular, non-empty, readable)
@@ -283,9 +286,26 @@ func connLibvirtVersion(conn *libvirt.Connect) uint32 {
 // ResolveUEFIFirmware returns the UEFI firmware a new VM of the given OS type
 // should use on this host, or a *common.VMError with code
 // UEFI_FIRMWARE_UNAVAILABLE explaining why UEFI cannot be used.
+//
+// With a remote libvirt, files on this machine say nothing about the daemon's
+// host, so nothing is checked here: the ovmf paths are assumed (raw template,
+// or qcow2 from libvirt 10.10) and the daemon reports any problem when the VM
+// starts.
 func ResolveUEFIFirmware(osType string) (*UEFIFirmware, error) {
-	fw, _, err := resolveUEFIFirmware(isWindowsOS(osType), hostLibvirtVersion(), probeFile)
+	version := hostLibvirtVersion()
+	if !isLocalLibvirt() {
+		return remoteUEFIFirmware(isWindowsOS(osType), version), nil
+	}
+	fw, _, err := resolveUEFIFirmware(isWindowsOS(osType), version, probeFile)
 	return fw, err
+}
+
+func remoteUEFIFirmware(secureBoot bool, libvirtVersion uint32) *UEFIFirmware {
+	files := ovmfFileSet(secureBoot)
+	if LibvirtSupportsTemplateFormat(libvirtVersion) {
+		return &UEFIFirmware{Loader: files.code, NvramTemplate: files.varsQcow2, TemplateFormat: NvramTemplateQcow2}
+	}
+	return &UEFIFirmware{Loader: files.code, NvramTemplate: files.varsRaw, TemplateFormat: NvramTemplateRaw}
 }
 
 // CheckUEFIFirmware reports whether a new UEFI VM of the given OS type, or a
@@ -319,13 +339,28 @@ func uefiStatus(libvirtVersion uint32, probe fileProbe) UEFIStatus {
 
 // GetUEFIStatus reports whether UEFI can be offered for new VMs on this host.
 func GetUEFIStatus() UEFIStatus {
-	return uefiStatus(hostLibvirtVersion(), probeFile)
+	version := hostLibvirtVersion()
+	if !isLocalLibvirt() {
+		return UEFIStatus{
+			Available:           true,
+			WindowsAvailable:    true,
+			Remote:              true,
+			Reason:              "libvirt runs on another host; UEFI firmware there is not checked until a VM starts",
+			LibvirtVersion:      FormatLibvirtVersion(version),
+			NvramTemplateFormat: remoteUEFIFirmware(false, version).TemplateFormat,
+		}
+	}
+	return uefiStatus(version, probeFile)
 }
 
 // EnsureQcow2NvramTemplates prepares qcow2 copies of the raw OVMF VARS
 // templates, which only libvirt 10.10.0+ can use, then logs whether UEFI is
 // usable and why not. It never fails startup: BIOS VMs do not need UEFI.
 func EnsureQcow2NvramTemplates() {
+	if !isLocalLibvirt() {
+		logger.Info("libvirt is remote; UEFI firmware is not checked or prepared on this machine", zap.String("uri", config.LibvirtURI))
+		return
+	}
 	version := hostLibvirtVersion()
 
 	if LibvirtSupportsTemplateFormat(version) {
@@ -439,12 +474,11 @@ func buildUEFIFirmwareXML(fw *UEFIFirmware, libvirtVersion uint32) string {
 // NewUEFIFirmwareXML resolves the firmware for a new UEFI VM of the given OS
 // type and renders its <loader> and <nvram> elements.
 func NewUEFIFirmwareXML(osType string) (string, error) {
-	version := hostLibvirtVersion()
-	fw, _, err := resolveUEFIFirmware(isWindowsOS(osType), version, probeFile)
+	fw, err := ResolveUEFIFirmware(osType)
 	if err != nil {
 		return "", err
 	}
-	return buildUEFIFirmwareXML(fw, version), nil
+	return buildUEFIFirmwareXML(fw, hostLibvirtVersion()), nil
 }
 
 type span struct{ start, end int }
@@ -566,14 +600,26 @@ func parseDomainFirmware(domainXML string) (*domainFirmware, error) {
 // templateForLoader picks the ovmf template that belongs to a loader the
 // ovmf package installs, or returns ok=false for any other loader: we cannot
 // know which VARS image matches it.
-func templateForLoader(loader string, libvirtVersion uint32, probe fileProbe) (fw *UEFIFirmware, ok bool, err error) {
+//
+// It only looks at the VARS templates: the loader's existence was already
+// established the lenient way (presence), and the daemon may be able to
+// read it when this service cannot. fw is nil when the ovmf templates are
+// not usable either.
+func templateForLoader(loader string, libvirtVersion uint32, probe fileProbe) (fw *UEFIFirmware, ok bool) {
 	for _, secureBoot := range []bool{false, true} {
-		if loader == ovmfFileSet(secureBoot).code {
-			fw, _, err := resolveUEFIFirmware(secureBoot, libvirtVersion, probe)
-			return fw, true, err
+		files := ovmfFileSet(secureBoot)
+		if loader != files.code {
+			continue
 		}
+		if exists, format := probe(files.varsQcow2); exists && format == NvramTemplateQcow2 && templateUsable(format, libvirtVersion) {
+			return &UEFIFirmware{Loader: loader, NvramTemplate: files.varsQcow2, TemplateFormat: NvramTemplateQcow2}, true
+		}
+		if exists, format := probe(files.varsRaw); exists && format == NvramTemplateRaw {
+			return &UEFIFirmware{Loader: loader, NvramTemplate: files.varsRaw, TemplateFormat: NvramTemplateRaw}, true
+		}
+		return nil, true
 	}
-	return nil, false, nil
+	return nil, false
 }
 
 // planUEFIStart decides whether a defined domain can start on this host and,
@@ -638,14 +684,18 @@ func planUEFIStart(domainXML string, libvirtVersion uint32, probe fileProbe, pre
 	if exists && templateUsable(format, libvirtVersion) {
 		chosen = &UEFIFirmware{Loader: fw.loaderPath, NvramTemplate: template, TemplateFormat: format}
 	} else {
-		replacement, known, err := templateForLoader(fw.loaderPath, libvirtVersion, probe)
+		replacement, known := templateForLoader(fw.loaderPath, libvirtVersion, probe)
 		switch {
-		case err != nil:
-			return domainXML, false, err
-		case known:
+		case replacement != nil:
 			chosen = replacement
 		case !hasTemplate:
+			// No template of its own and none of ours to give: the
+			// daemon picks one from qemu.conf, as it always did.
 			return domainXML, false, nil
+		case known:
+			return domainXML, false, uefiUnavailable(fmt.Sprintf(
+				"the VM's UEFI NVRAM template %s cannot be used by libvirt %s and the ovmf templates are missing; choose BIOS, or install the ovmf package and try again",
+				template, versionOrUnknown(libvirtVersion)), []string{ovmfFileSet(fw.loaderPath == ovmfFileSet(true).code).varsRaw})
 		default:
 			return domainXML, false, uefiUnavailable(fmt.Sprintf(
 				"the VM's UEFI NVRAM template %s cannot be used by libvirt %s, and there is no known replacement for its custom loader %s; choose BIOS or fix the template",

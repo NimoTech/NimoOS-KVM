@@ -834,14 +834,22 @@ func reconfigure(ops domainOps, vm *model.VM, generate func(*model.VM, string) (
 		renamed = true
 	}
 
+	// actualName reads the name back after a failed step, falling back to
+	// the name the step should have left.
+	actualName := func(ops domainOps, expected string) string {
+		if name, err := ops.Name(); err == nil {
+			return name
+		}
+		return expected
+	}
 	return func(ops domainOps) (string, error) {
 		if renamed {
 			if err := ops.Rename(origName); err != nil {
-				return vm.Name, fmt.Errorf("failed to rename domain back to %q: %w", origName, err)
+				return actualName(ops, vm.Name), fmt.Errorf("failed to rename domain back to %q: %w", origName, err)
 			}
 		}
 		if err := ops.Define(origXML); err != nil {
-			return origName, fmt.Errorf("failed to restore previous domain configuration: %w", err)
+			return actualName(ops, origName), fmt.Errorf("failed to restore previous domain configuration: %w", err)
 		}
 		return origName, nil
 	}, nil

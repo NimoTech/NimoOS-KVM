@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/NimoTech/NimoOS-KVM/common"
+	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/libvirt/libvirt-go"
 )
@@ -501,7 +502,21 @@ func TestPlanUEFIStart(t *testing.T) {
 			in:      storedDomainLibvirt9,
 			version: libvirt9_0,
 			probe:   existsIn(codeFd, varsQcow2),
-			wantErr: "10.10.0",
+			wantErr: "ovmf templates are missing",
+		},
+		{
+			name:    "no template and no ovmf templates is left to qemu.conf",
+			in:      `<domain><os>` + ovmfLoader + `<nvram>` + nvramFile + `</nvram></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd),
+		},
+		{
+			name:    "replacement template is chosen without reading the loader",
+			in:      storedDomainLibvirt9,
+			version: libvirt9_0,
+			probe:   existsIn(varsFd, varsQcow2),          // CODE not readable by us...
+			nvram:   map[string]presence{codeFd: present}, // ...but there
+			want:    withNvram("<nvram template='" + varsFd + "'>"),
 		},
 		{
 			name:    "usable raw template on 9.0 is left alone",
@@ -789,6 +804,19 @@ func TestReconfigure(t *testing.T) {
 		}
 	})
 
+	t.Run("rollback reads the real name back after a failure", func(t *testing.T) {
+		d := newFakeDomain()
+		rollback, err := reconfigure(d, vm, generateFake)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.name = "renamed-elsewhere"
+		d.failOn["rename"] = 2
+		if name, err := rollback(d); err == nil || name != "renamed-elsewhere" {
+			t.Fatalf("name=%q err=%v", name, err)
+		}
+	})
+
 	t.Run("rollback that cannot rename back reports the new name", func(t *testing.T) {
 		d := newFakeDomain()
 		rollback, err := reconfigure(d, vm, generateFake)
@@ -976,5 +1004,30 @@ func TestConvertToQcow2(t *testing.T) {
 	entries, _ = os.ReadDir(dir)
 	if len(entries) != 2 {
 		t.Fatalf("failed conversion left files behind: %v", entries)
+	}
+}
+
+func TestRemoteLibvirt(t *testing.T) {
+	old := config.LibvirtURI
+	t.Cleanup(func() { config.LibvirtURI = old })
+
+	for uri, local := range map[string]bool{
+		"":                           true,
+		"qemu:///system":             true,
+		"qemu:///session":            true,
+		"qemu+ssh://host/system":     false,
+		"qemu+tcp://10.0.0.2/system": false,
+	} {
+		config.LibvirtURI = uri
+		if got := isLocalLibvirt(); got != local {
+			t.Errorf("isLocalLibvirt(%q) = %v, want %v", uri, got, local)
+		}
+	}
+
+	if fw := remoteUEFIFirmware(false, libvirt9_0); fw.NvramTemplate != varsFd || fw.TemplateFormat != NvramTemplateRaw {
+		t.Errorf("remote 9.0: %+v", fw)
+	}
+	if fw := remoteUEFIFirmware(true, libvirt10_10); fw.Loader != codeMsFd || fw.NvramTemplate != varsMsQcow2 {
+		t.Errorf("remote 10.10 Windows: %+v", fw)
 	}
 }

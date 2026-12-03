@@ -338,7 +338,7 @@ func TestSwitchToDiskBoot(t *testing.T) {
 			return noRollback, nil
 		}})
 		s := NewVMServiceForTest(installedFromCD)
-		switched, err := s.switchToDiskBoot("vm1")
+		switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso")
 		if err != nil || !switched {
 			t.Fatalf("switched=%v err=%v", switched, err)
 		}
@@ -355,10 +355,24 @@ func TestSwitchToDiskBoot(t *testing.T) {
 			return nil, errors.New("define failed")
 		}})
 		s := NewVMServiceForTest(installedFromCD)
-		if _, err := s.switchToDiskBoot("vm1"); err == nil {
+		if _, err := s.switchToDiskBoot("vm1", "/isos/x.iso"); err == nil {
 			t.Fatal("expected an error")
 		}
 		if got := *s.vms["vm1"]; got != installedFromCD {
+			t.Fatalf("model changed: %+v", got)
+		}
+	})
+
+	t.Run("an ISO changed meanwhile is not ejected by the stale event", func(t *testing.T) {
+		installHooks(t, TestHooks{}) // ReconfigureDomain fails the test if called
+		changed := installedFromCD
+		changed.ISO = "/isos/other.iso"
+		s := NewVMServiceForTest(changed)
+		switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso")
+		if err != nil || switched {
+			t.Fatalf("switched=%v err=%v", switched, err)
+		}
+		if got := *s.vms["vm1"]; got != changed {
 			t.Fatalf("model changed: %+v", got)
 		}
 	})
@@ -368,7 +382,7 @@ func TestSwitchToDiskBoot(t *testing.T) {
 		running := installedFromCD
 		running.State = "running"
 		s := NewVMServiceForTest(running)
-		switched, err := s.switchToDiskBoot("vm1")
+		switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso")
 		if err != nil || switched {
 			t.Fatalf("switched=%v err=%v", switched, err)
 		}
@@ -376,4 +390,22 @@ func TestSwitchToDiskBoot(t *testing.T) {
 			t.Fatalf("model changed: %+v", got)
 		}
 	})
+}
+
+// The restart pre-fix redefines the domain; it must run under s.mu like
+// UpdateVM and switchToDiskBoot, so it cannot overwrite what they just did.
+func TestRestartPrepareRunsUnderTheServiceLock(t *testing.T) {
+	useTempStorage(t)
+	running := stoppedUEFI
+	running.State = "running"
+	var s *VMService
+	installHooks(t, TestHooks{PrepareDomainForStart: func(string) error {
+		if s.mu.TryLock() {
+			s.mu.Unlock()
+			t.Error("PrepareDomainForStart ran without s.mu")
+		}
+		return errNoUEFI
+	}})
+	s = NewVMServiceForTest(running)
+	requireCode(t, s.RestartVM("vm1"), common.ErrCodeUEFIFirmwareUnavailable)
 }
