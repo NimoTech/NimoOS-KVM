@@ -24,6 +24,7 @@ func Init() {
 	viper.SetDefault("kvm.default_memory", common.DefaultMemory)
 	viper.SetDefault("kvm.default_disk_size", common.DefaultDiskSize)
 	viper.SetDefault("kvm.virtio_win_iso_path", "/DATA/KVM/virtio-win/virtio-win.iso")
+	viper.SetDefault("kvm.firmware_files", "auto")
 
 	viper.SetDefault("log.LogPath", constants.DefaultLogPath)
 	viper.SetDefault("log.LogSaveName", "kvm")
@@ -44,6 +45,7 @@ func Init() {
 	DefaultMemory = viper.GetInt("kvm.default_memory")
 	DefaultDiskSize = viper.GetInt("kvm.default_disk_size")
 	VirtioWinISOPath = viper.GetString("kvm.virtio_win_iso_path")
+	FirmwareFiles = viper.GetString("kvm.firmware_files")
 
 	AppLogSettings.LogPath = viper.GetString("log.LogPath")
 	AppLogSettings.LogSaveName = viper.GetString("log.LogSaveName")

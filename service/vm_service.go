@@ -529,6 +529,9 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 			// model in step with it rather than with what was asked.
 			updated.Name = partial.Name
 			*existingVM = updated
+			if updated.ISO != previous.ISO || updated.BootFromDisk != previous.BootFromDisk {
+				s.bumpMediaRev(id)
+			}
 			s.mu.Unlock()
 			logger.Error("Domain reconfigured but not renamed", zap.String("vmID", id), zap.Error(err))
 			if saveErr := s.saveVMs(); saveErr != nil {
@@ -627,6 +630,7 @@ func (s *VMService) DeleteVM(id string) error {
 
 	s.mu.Lock()
 	delete(s.vms, id)
+	delete(s.mediaRev, id)
 	s.mu.Unlock()
 
 	if err := s.saveVMs(); err != nil {
@@ -926,6 +930,7 @@ func (s *VMService) RefreshVMStates() error {
 		if !libvirtUUIDs[vm.UUID] {
 			deletedNames[id] = vm.Name
 			delete(s.vms, id)
+			delete(s.mediaRev, id)
 			deletedIDs = append(deletedIDs, id)
 		}
 	}
@@ -994,12 +999,13 @@ func (s *VMService) SetBootFromDisk(id string, bootFromDisk bool) error {
 		vm.BootFromDisk = bootFromDisk
 		s.bumpMediaRev(id)
 	}
+	vmUUID := vm.UUID
 	s.mu.Unlock()
 
 	if bootFromDisk {
 		// Dynamically eject CDROM so that the next internal soft reboot skips the empty CDROM drive
 		go func() {
-			if err := libvirt.EjectCDROM(vm.UUID); err != nil {
+			if err := libvirt.EjectCDROM(vmUUID); err != nil {
 				logger.Error("Failed to dynamically eject CDROM in SetBootFromDisk", zap.Error(err))
 			}
 		}()

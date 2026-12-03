@@ -66,6 +66,13 @@ On libvirt older than 10.10.0 (Debian 12 ships 9.0.0) UEFI VMs use the raw
 `templateFormat` and cannot use a qcow2 template. From 10.10.0 the service
 prefers a qcow2 template and writes `templateFormat` and `format` explicitly.
 
+These checks look at the firmware files on this machine, so they only run
+when the libvirt daemon sees the same files: by default when `libvirt_uri`
+has no host (or a loopback one). Set `firmware_files=local` or
+`firmware_files=remote` in the `[kvm]` section of
+`/etc/nimoos/nimoos-kvm.conf` when the URI says otherwise (a shared
+`/usr/share/OVMF`, or a daemon in a container with its own filesystem).
+
 ## Quick Start
 
 ```bash

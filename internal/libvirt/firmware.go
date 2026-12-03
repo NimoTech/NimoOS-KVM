@@ -258,12 +258,20 @@ func isWindowsOS(osType string) bool {
 	return strings.Contains(strings.ToLower(osType), "windows")
 }
 
-// isLocalLibvirt reports whether the service talks to the libvirt daemon on
-// this machine, so that checking firmware files here says something about
-// what libvirt will see. It goes by the connection's effective URI (an empty
-// configured URI may resolve to anything through LIBVIRT_DEFAULT_URI or
-// uri_default), falling back to the configured one if libvirt is down.
+// isLocalLibvirt reports whether the firmware files the libvirt daemon uses
+// are visible to this service, so that checking them here says something
+// about what libvirt will see. The kvm.firmware_files setting can say so
+// outright ("local" or "remote"); by default ("auto") it goes by the
+// connection's effective URI (an empty configured URI may resolve to
+// anything through LIBVIRT_DEFAULT_URI or uri_default), falling back to the
+// configured one if libvirt is down.
 func isLocalLibvirt() bool {
+	switch config.FirmwareFiles {
+	case "local":
+		return true
+	case "remote":
+		return false
+	}
 	uri := config.LibvirtURI
 	if conn, err := GetConnection(); err == nil {
 		if effective, err := conn.GetURI(); err == nil {
@@ -273,9 +281,9 @@ func isLocalLibvirt() bool {
 	return isLocalURI(uri)
 }
 
-// isLocalURI: no transport or the unix transport, and no host, means the
-// daemon is on this machine (qemu:///system, qemu+unix:///system?socket=...).
-// Anything over a network transport counts as remote, even to localhost.
+// isLocalURI: no host (qemu:///system, qemu+unix:///system?socket=...) or a
+// loopback host (qemu+ssh://localhost/system) means the daemon is on this
+// machine; any other host is remote.
 func isLocalURI(uri string) bool {
 	if uri == "" {
 		return true
@@ -288,7 +296,13 @@ func isLocalURI(uri string) bool {
 	if i := strings.Index(u.Scheme, "+"); i >= 0 {
 		transport = u.Scheme[i+1:]
 	}
-	return (transport == "" || transport == "unix") && u.Host == ""
+	switch u.Hostname() {
+	case "":
+		return transport == "" || transport == "unix"
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }
 
 // hostLibvirtVersion returns the libvirt version, or 0 if libvirt cannot be
@@ -759,6 +773,16 @@ func planUEFIStart(domainXML string, libvirtVersion uint32, probe fileProbe, pre
 	return domainXML[:fw.nvramTag.start] + newTag + domainXML[fw.nvramTag.end:], true, nil
 }
 
+// isAccessDenied reports whether err is libvirt refusing the operation on
+// permission grounds (ACL or read-only connection).
+func isAccessDenied(err error) bool {
+	var lerr libvirt.Error
+	if !errors.As(err, &lerr) {
+		return false
+	}
+	return lerr.Code == libvirt.ERR_ACCESS_DENIED || lerr.Code == libvirt.ERR_OPERATION_DENIED
+}
+
 func missingLoader(path string) error {
 	return uefiUnavailable(
 		"the VM's UEFI firmware is missing from this host; choose BIOS, or install the ovmf package and try again",
@@ -837,6 +861,12 @@ func PrepareDomainForStart(uuid string) error {
 	defer domain.Free()
 
 	plainXML, err := domain.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
+	if isAccessDenied(err) {
+		// Starting never needed to read the definition; let the daemon
+		// decide, as before this check existed.
+		logger.Info("Not allowed to read the domain definition; leaving the firmware check to libvirt", zap.String("uuid", uuid))
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("failed to get domain XML: %w", err)
 	}

@@ -15,3 +15,6 @@ default_vcpu=2
 default_memory=2048
 default_disk_size=20
 virtio_win_iso_path=/DATA/KVM/virtio-win/virtio-win.iso
+; Whether the UEFI firmware (/usr/share/OVMF) the libvirt daemon uses is
+; visible to this service: auto (from libvirt_uri), local or remote.
+firmware_files=auto

@@ -1039,7 +1039,8 @@ func TestRemoteLibvirt(t *testing.T) {
 		"qemu+unix:///system?socket=/run/x":  true,
 		"test:///default":                    true,
 		"qemu+ssh://host/system":             false,
-		"qemu+ssh://localhost/system":        false,
+		"qemu+ssh://localhost/system":        true,
+		"qemu+tcp://127.0.0.1/system":        true,
 		"qemu+tcp://10.0.0.2/system":         false,
 		"qemu+tls://host.example.com/system": false,
 		"qemu://host/system":                 false,
@@ -1109,7 +1110,42 @@ func TestPrepareDomainForStartWithTestDriver(t *testing.T) {
 	if !strings.Contains(got, "passwd='s3cret'") {
 		t.Fatalf("VNC password lost:\n%s", got)
 	}
+	// A second run has nothing left to change.
+	if _, changed, err := planUEFIStart(got, connLibvirtVersion(conn), probeFile, statPresence); err != nil || changed {
+		t.Fatalf("second plan: changed=%v err=%v", changed, err)
+	}
 	if err := PrepareDomainForStart(uuid); err != nil {
 		t.Fatalf("second run: %v", err)
+	}
+}
+
+func TestFirmwareFilesSetting(t *testing.T) {
+	old, oldURI := config.FirmwareFiles, config.LibvirtURI
+	t.Cleanup(func() { config.FirmwareFiles, config.LibvirtURI = old, oldURI })
+	config.LibvirtURI = "qemu+ssh://elsewhere/system" // never dialled: the setting decides first
+	config.FirmwareFiles = "local"
+	if !isLocalLibvirt() {
+		t.Error("firmware_files=local should win")
+	}
+	config.FirmwareFiles = "remote"
+	if isLocalLibvirt() {
+		t.Error("firmware_files=remote should win")
+	}
+}
+
+func TestIsAccessDenied(t *testing.T) {
+	for err, want := range map[error]bool{
+		libvirt.Error{Code: libvirt.ERR_ACCESS_DENIED}:                            true,
+		libvirt.Error{Code: libvirt.ERR_OPERATION_DENIED}:                         true,
+		fmt.Errorf("wrapped: %w", libvirt.Error{Code: libvirt.ERR_ACCESS_DENIED}): true,
+		libvirt.Error{Code: libvirt.ERR_NO_DOMAIN}:                                false,
+		errors.New("other"): false,
+	} {
+		if got := isAccessDenied(err); got != want {
+			t.Errorf("isAccessDenied(%v) = %v, want %v", err, got, want)
+		}
+	}
+	if isAccessDenied(nil) {
+		t.Error("nil is not denied")
 	}
 }

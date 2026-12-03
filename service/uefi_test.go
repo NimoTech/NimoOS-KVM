@@ -495,3 +495,45 @@ func TestRestartOfStoppedVMChangesNothing(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 }
+
+// The real request sequence behind a stale shutdown event: PUT boot from
+// disk (clears the ISO), then PUT the same ISO back.
+func TestStaleShutdownAfterSameISORemountedThroughUpdates(t *testing.T) {
+	useTempStorage(t)
+	reconfigures := 0
+	installHooks(t, TestHooks{ReconfigureDomain: func(*model.VM) (func() (string, error), error) {
+		reconfigures++
+		return noRollback, nil
+	}})
+	s := NewVMServiceForTest(installedFromCD)
+	observedRev := s.mediaRev["vm1"] // what the STOPPED handler saw
+
+	if _, err := s.UpdateVM("vm1", &model.VM{BootFromDisk: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateVM("vm1", &model.VM{ISO: "/isos/x.iso"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.vms["vm1"]; got.ISO != "/isos/x.iso" || got.BootFromDisk {
+		t.Fatalf("setup: %+v", got)
+	}
+	switched, err := s.switchToDiskBoot("vm1", "/isos/x.iso", observedRev)
+	if err != nil || switched || reconfigures != 2 {
+		t.Fatalf("switched=%v err=%v reconfigures=%d", switched, err, reconfigures)
+	}
+	if s.vms["vm1"].ISO != "/isos/x.iso" {
+		t.Fatal("re-mounted ISO was ejected")
+	}
+}
+
+func TestSetBootFromDiskCountsAChange(t *testing.T) {
+	useTempStorage(t)
+	installHooks(t, TestHooks{UpdateDomainBootOrder: func(string, bool) error { return nil }})
+	s := NewVMServiceForTest(installedFromCD)
+	if err := s.SetBootFromDisk("vm1", true); err != nil {
+		t.Fatal(err)
+	}
+	if !s.vms["vm1"].BootFromDisk || s.mediaRev["vm1"] != 1 {
+		t.Fatalf("model %+v rev %d", s.vms["vm1"], s.mediaRev["vm1"])
+	}
+}
