@@ -2,7 +2,6 @@ package service
 
 import (
 	"crypto/ecdsa"
-	"log"
 
 	"github.com/NimoTech/NimoOS-Common/external"
 	"github.com/NimoTech/NimoOS-KVM/codegen/message_bus"
@@ -24,9 +23,9 @@ type Services interface {
 }
 
 func NewService() (Services, error) {
-	if err := libvirt.EnsureQcow2NvramTemplates(); err != nil {
-		log.Printf("Warning: failed to prepare qcow2 nvram templates: %v", err)
-	}
+	// Logs whether UEFI is usable on this host and why not; never fatal,
+	// because BIOS VMs do not need it.
+	libvirt.EnsureQcow2NvramTemplates()
 
 	storage.EnsureStorageDir()
 

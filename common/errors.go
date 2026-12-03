@@ -33,6 +33,11 @@ var (
 	ErrDomainCreationFailed = &VMError{Code: "DOMAIN_CREATION_FAILED", Message: "failed to create domain"}
 )
 
+// ErrCodeUEFIFirmwareUnavailable is returned when a VM asks for UEFI but the
+// host has no usable UEFI firmware (typically: the ovmf package is not
+// installed). The UI can match on it and offer BIOS instead.
+const ErrCodeUEFIFirmwareUnavailable = "UEFI_FIRMWARE_UNAVAILABLE"
+
 func NewVMError(code, message string, cause error) *VMError {
 	return &VMError{Code: code, Message: message, Cause: cause}
 }

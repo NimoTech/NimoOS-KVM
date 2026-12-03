@@ -13,37 +13,16 @@ import (
 	"github.com/libvirt/libvirt-go"
 )
 
-func EnsureQcow2NvramTemplates() error {
-	entries := []struct{ src, dst string }{
-		{"/usr/share/OVMF/OVMF_VARS_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.qcow2"},
-		{"/usr/share/OVMF/OVMF_VARS_4M.ms.fd", "/usr/share/OVMF/OVMF_VARS_4M.ms.qcow2"},
-	}
-	for _, e := range entries {
-		if err := ensureQcow2File(e.src, e.dst); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func ensureQcow2File(src, dst string) error {
-	if _, err := os.Stat(dst); err == nil {
-		return nil
-	}
-	cmd := exec.Command("qemu-img", "convert", "-f", "raw", "-O", "qcow2", src, dst)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("qemu-img convert %s failed: %s: %w", src, string(output), err)
-	}
-	return nil
-}
-
 func CreateDomain(vm *model.VM) error {
 	conn, err := GetConnection()
 	if err != nil {
 		return err
 	}
 
-	xml := generateDomainXML(vm)
+	xml, err := generateDomainXML(vm)
+	if err != nil {
+		return err
+	}
 	_, err = conn.DomainDefineXML(xml)
 	if err != nil {
 		return fmt.Errorf("failed to define domain: %w", err)
@@ -296,7 +275,7 @@ func ListSnapshots(domain *libvirt.Domain) ([]libvirt.DomainSnapshot, error) {
 	return snapshots, nil
 }
 
-func generateDomainXML(vm *model.VM) string {
+func generateDomainXML(vm *model.VM) (string, error) {
 	xmlVM := *vm
 	if xmlVM.NetworkMode != model.NetworkModeNAT && xmlVM.NetworkMode != "" && xmlVM.NetworkInterface != "" {
 		bridgeName, err := EnsureBridgeForInterface(xmlVM.NetworkInterface)
@@ -529,18 +508,11 @@ func generateDomainXML(vm *model.VM) string {
 	// OS Section
 	var osSection string
 	if xmlVM.Firmware == "uefi" {
-		ovmfCodeFile := "/usr/share/OVMF/OVMF_CODE_4M.fd"
-		ovmfVarsFile := "/usr/share/OVMF/OVMF_VARS_4M.qcow2"
-		if isWindows {
-			ovmfCodeFile = "/usr/share/OVMF/OVMF_CODE_4M.ms.fd"
-			ovmfVarsFile = "/usr/share/OVMF/OVMF_VARS_4M.ms.qcow2"
+		fw, err := ResolveUEFIFirmware(xmlVM.OSType)
+		if err != nil {
+			return "", err
 		}
-		osSection = fmt.Sprintf(`<os>
-    <type arch='x86_64' machine='%s'>hvm</type>
-    <loader readonly='yes' type='pflash'>%s</loader>
-    <nvram template='%s' templateFormat='qcow2'/>
-    %s
-  </os>`, machineType, ovmfCodeFile, ovmfVarsFile, bootOrder)
+		osSection = buildUEFIOSSection(machineType, fw, bootOrder)
 	} else {
 		osSection = fmt.Sprintf(`<os>
     <type arch='x86_64' machine='%s'>hvm</type>
@@ -705,7 +677,7 @@ func generateDomainXML(vm *model.VM) string {
 		inputXML,
 		serialXML,
 		tpmXML,
-	)
+	), nil
 }
 
 // detectRenderNode checks whether the host's GPU render node is available
@@ -754,7 +726,10 @@ func ReconfigureDomain(vm *model.VM) error {
 	savedName := vm.Name
 	xmlVM := *vm
 	xmlVM.Name = origName
-	xml := generateDomainXML(&xmlVM)
+	xml, err := generateDomainXML(&xmlVM)
+	if err != nil {
+		return err
+	}
 
 	_, err = conn.DomainDefineXML(xml)
 	if err != nil {

@@ -316,6 +316,19 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 		vm.OSType = "Linux"
 	}
 
+	if vm.Firmware == "" {
+		vm.Firmware = "bios"
+	}
+
+	// Refuse UEFI up front when the host cannot boot it, instead of creating
+	// a VM that libvirt then fails to start.
+	if vm.Firmware == "uefi" {
+		if err := libvirt.CheckUEFIFirmware(vm.OSType); err != nil {
+			logger.Error("Validation failed", zap.String("field", "firmware"), zap.String("value", vm.Firmware), zap.Error(err))
+			return nil, err
+		}
+	}
+
 	isoPath := vm.ISO
 	if _, err := os.Stat(isoPath); os.IsNotExist(err) {
 		logger.Error("ISO file not found", zap.String("path", isoPath))
@@ -337,10 +350,6 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 
 	if vm.NetworkMode == "" {
 		vm.NetworkMode = model.NetworkModeNAT
-	}
-
-	if vm.Firmware == "" {
-		vm.Firmware = "bios"
 	}
 
 	if vm.NetworkMode == model.NetworkModeNAT {
@@ -418,6 +427,20 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 	if existingVM.State != "stopped" && existingVM.State != "crashed" {
 		s.mu.Unlock()
 		return nil, fmt.Errorf("VM settings can only be modified when VM is stopped")
+	}
+
+	// Check before changing anything, so a refused switch to UEFI leaves the
+	// VM as it was.
+	targetFirmware := existingVM.Firmware
+	if vm.Firmware != "" {
+		targetFirmware = vm.Firmware
+	}
+	if targetFirmware == "uefi" {
+		if err := libvirt.CheckUEFIFirmware(existingVM.OSType); err != nil {
+			s.mu.Unlock()
+			logger.Error("Refusing UEFI firmware", zap.String("vmID", id), zap.Error(err))
+			return nil, err
+		}
 	}
 
 	if vm.Name != "" {
@@ -513,6 +536,14 @@ func (s *VMService) StartVM(id string) error {
 	if vm.State != "stopped" && vm.State != "crashed" {
 		s.mu.Unlock()
 		return fmt.Errorf("Cannot start VM in current state")
+	}
+
+	if vm.Firmware == "uefi" {
+		if err := libvirt.PrepareUEFIDomainForStart(vm.UUID, vm.OSType); err != nil {
+			s.mu.Unlock()
+			logger.Error("Refusing to start UEFI VM", zap.String("vmID", id), zap.String("name", vm.Name), zap.Error(err))
+			return err
+		}
 	}
 
 	if err := libvirt.StartDomainByUUID(vm.UUID); err != nil {

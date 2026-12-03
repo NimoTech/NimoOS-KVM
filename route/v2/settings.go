@@ -12,6 +12,7 @@ import (
 
 	"github.com/NimoTech/NimoOS-KVM/common"
 	"github.com/NimoTech/NimoOS-KVM/config"
+	"github.com/NimoTech/NimoOS-KVM/internal/libvirt"
 	"github.com/NimoTech/NimoOS-KVM/model"
 	"github.com/NimoTech/NimoOS-KVM/service"
 	"github.com/labstack/echo/v4"
@@ -25,6 +26,7 @@ func NewSettingsRoutes() *SettingsRoutes {
 
 func (r *SettingsRoutes) GetSettings(c echo.Context) error {
 	settings := service.MyService.Settings().GetSettings()
+	uefi := libvirt.GetUEFIStatus()
 	info := map[string]interface{}{
 		"storagePath":          settings.StoragePath,
 		"defaultVcpu":          settings.DefaultVCPU,
@@ -35,6 +37,11 @@ func (r *SettingsRoutes) GetSettings(c echo.Context) error {
 		"availableDiskGB":      getAvailableDiskGB(),
 		"networkInterfaces":    getBridgeInterfaces(),
 		"defaultDiskSize":      config.DefaultDiskSize,
+		// uefiAvailable is false when the host has no usable UEFI firmware;
+		// uefi carries the reason, error code and missing files so the UI
+		// can grey out the UEFI option and say why.
+		"uefiAvailable":        uefi.Available,
+		"uefi":                 uefi,
 	}
 	return c.JSON(http.StatusOK, common.SuccessResponse(info))
 }

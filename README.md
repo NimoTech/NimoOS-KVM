@@ -52,6 +52,15 @@ yum install -y libvirt-daemon-kvm libvirt-client qemu-kvm bridge-utils
 yum install -y libvirt-devel
 ```
 
+UEFI VMs also need the OVMF firmware (`apt-get install -y ovmf` on
+Debian/Ubuntu; it provides `/usr/share/OVMF/OVMF_CODE_4M.fd` and
+`OVMF_VARS_4M.fd`). Without it the service still runs and BIOS VMs work, but
+`GET /v1/kvm/settings` reports `uefiAvailable: false` and creating, switching
+to or starting a UEFI VM is refused with code `UEFI_FIRMWARE_UNAVAILABLE`.
+On libvirt older than 10.10.0 (Debian 12 ships 9.0.0) UEFI VMs use the raw
+`OVMF_VARS_4M.fd` NVRAM template, because those versions ignore
+`templateFormat` and cannot use a qcow2 template.
+
 ## Quick Start
 
 ```bash

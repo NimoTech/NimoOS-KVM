@@ -1,6 +1,7 @@
 package v2
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/NimoTech/NimoOS-KVM/common"
@@ -30,6 +31,17 @@ func (r *VMRoutes) GetVM(c echo.Context) error {
 		return c.JSON(http.StatusNotFound, common.ErrorResponse(err.Error()))
 	}
 	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{"data": vm}))
+}
+
+// vmErrorStatus maps errors the caller can fix by changing the request (such
+// as asking for UEFI on a host without UEFI firmware) to 400; everything else
+// stays 500 as before.
+func vmErrorStatus(err error) int {
+	var vmErr *common.VMError
+	if errors.As(err, &vmErr) && vmErr.Code == common.ErrCodeUEFIFirmwareUnavailable {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -62,7 +74,7 @@ func (r *VMRoutes) CreateVM(c echo.Context) error {
 
 	newVM, err := service.MyService.VM().CreateVM(vm)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, common.ErrorResponse(err.Error()))
+		return c.JSON(vmErrorStatus(err), common.ErrorResponseFromError(err))
 	}
 	return c.JSON(http.StatusCreated, common.SuccessResponse(map[string]interface{}{"data": newVM}))
 }
@@ -96,7 +108,7 @@ func (r *VMRoutes) UpdateVM(c echo.Context) error {
 
 	updatedVM, err := service.MyService.VM().UpdateVM(id, vm)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, common.ErrorResponse(err.Error()))
+		return c.JSON(vmErrorStatus(err), common.ErrorResponseFromError(err))
 	}
 	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{"data": updatedVM}))
 }
@@ -104,7 +116,7 @@ func (r *VMRoutes) UpdateVM(c echo.Context) error {
 func (r *VMRoutes) StartVM(c echo.Context) error {
 	id := c.Param("id")
 	if err := service.MyService.VM().StartVM(id); err != nil {
-		return c.JSON(http.StatusInternalServerError, common.ErrorResponse(err.Error()))
+		return c.JSON(vmErrorStatus(err), common.ErrorResponseFromError(err))
 	}
 	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]string{"status": "started"}))
 }
