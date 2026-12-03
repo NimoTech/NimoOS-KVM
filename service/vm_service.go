@@ -129,9 +129,8 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 					zap.String("vmID", vmID),
 					zap.Int64("actualSizeBytes", actualSize),
 				)
-				vm.BootFromDisk = true
-				vm.ISO = ""
-				vm.UpdatedAt = time.Now()
+				// The model is switched only once libvirt accepted the
+				// new boot order (switchToDiskBoot).
 				needsBootOrderUpdate = true
 			}
 		}
@@ -178,21 +177,11 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 			zap.String("vmID", vmID),
 			zap.String("name", name),
 		)
-		// Reconfigure from a copy taken, and under the same lock as, UpdateVM
-		// and StartVM, so neither can interleave with this redefinition.
-		s.mu.Lock()
-		current, ok := s.vms[vmID]
-		var err error
-		if !ok || current.State != "stopped" || !current.BootFromDisk {
-			err = fmt.Errorf("VM changed before the boot order could be switched")
-		} else {
-			vmCopy := *current
-			_, err = reconfigureDomain(&vmCopy)
-		}
-		s.mu.Unlock()
-
+		switched, err := s.switchToDiskBoot(vmID)
 		if err != nil {
 			logger.Error("Failed to update boot order to disk", zap.String("vmID", vmID), zap.Error(err))
+		} else if !switched {
+			logger.Info("VM changed before the boot order could be switched; will retry on its next shutdown", zap.String("vmID", vmID))
 		} else {
 			// Save again to make sure the updated BootFromDisk value is persisted
 			if err := s.saveVMs(); err != nil {
@@ -210,6 +199,31 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 			}()
 		}
 	}
+}
+
+// switchToDiskBoot moves a VM that finished installing from CD boot to disk
+// boot. It redefines the domain from a copy and commits the model only after
+// libvirt accepted it, all under s.mu, so a start, update or restart cannot
+// interleave. If the VM is no longer a stopped CD-boot VM (say the user
+// started it meanwhile) it does nothing and reports false; the model still
+// has the ISO, so the next shutdown tries again.
+func (s *VMService) switchToDiskBoot(vmID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	current, ok := s.vms[vmID]
+	if !ok || current.State != "stopped" || current.BootFromDisk || current.ISO == "" {
+		return false, nil
+	}
+	updated := *current
+	updated.BootFromDisk = true
+	updated.ISO = ""
+	updated.UpdatedAt = time.Now()
+	if _, err := reconfigureDomain(&updated); err != nil {
+		return false, err
+	}
+	*current = updated
+	return true, nil
 }
 
 func (s *VMService) loadVMs() {
@@ -492,7 +506,7 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 		if errors.As(err, &partial) {
 			// The domain has the new settings under its old name; keep the
 			// model in step with it rather than with what was asked.
-			updated.Name = previous.Name
+			updated.Name = partial.Name
 			*existingVM = updated
 			s.mu.Unlock()
 			logger.Error("Domain reconfigured but not renamed", zap.String("vmID", id), zap.Error(err))
@@ -514,8 +528,10 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 	if err := s.saveVMsLocked(); err != nil {
 		// Undo both sides, so the VM stays as it was everywhere.
 		*existingVM = previous
-		if rbErr := rollback(); rbErr != nil {
-			// The domain keeps the new settings; so does the model.
+		if name, rbErr := rollback(); rbErr != nil {
+			// The domain keeps the new settings, under whatever name the
+			// rollback left it; so does the model.
+			updated.Name = name
 			*existingVM = updated
 			s.mu.Unlock()
 			logger.Error("Failed to save VM state and to roll back the domain", zap.String("vmID", id), zap.Error(err), zap.NamedError("rollbackError", rbErr))
@@ -677,8 +693,9 @@ func (s *VMService) RestartVM(id string) error {
 }
 
 func (s *VMService) RestartVMWithForce(id string, force bool) error {
-	// Find out before stopping whether the VM could start again, so a
-	// restart does not turn into a stop.
+	// Check, and if needed fix, the persistent definition before stopping,
+	// so a restart does not turn into a stop. StartVM repeats it afterwards
+	// (by then a no-op).
 	s.mu.Lock()
 	vm, ok := s.vms[id]
 	var uuid string
@@ -687,7 +704,7 @@ func (s *VMService) RestartVMWithForce(id string, force bool) error {
 	}
 	s.mu.Unlock()
 	if ok {
-		if err := checkDomainStartable(uuid); err != nil {
+		if err := prepareDomainForStart(uuid); err != nil {
 			logger.Error("Not restarting VM: it could not start again", zap.String("vmID", id), zap.Error(err))
 			if isUEFIUnavailable(err) {
 				return err

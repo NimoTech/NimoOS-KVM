@@ -389,10 +389,15 @@ paths:
               schema:
                 type: object
                 properties:
+                  success:
+                    type: boolean
                   data:
-                    $ref: "#/components/schemas/VM"
+                    type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/VM"
         "400":
-          description: Switching to UEFI was refused because the host has no usable UEFI firmware (code UEFI_FIRMWARE_UNAVAILABLE)
+          description: Switching to UEFI was refused because the host has no usable UEFI firmware (code UEFI_FIRMWARE_UNAVAILABLE), or the new name is invalid (code INVALID_VM_NAME)
           content:
             application/json:
               schema:

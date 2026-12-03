@@ -13,6 +13,7 @@ import (
 
 	"github.com/NimoTech/NimoOS-KVM/common"
 	"github.com/NimoTech/NimoOS-KVM/model"
+	"github.com/libvirt/libvirt-go"
 )
 
 const (
@@ -435,6 +436,33 @@ func TestPlanUEFIStart(t *testing.T) {
 			probe:   existsIn(codeFd),
 		},
 		{
+			name: "autoselected firmware written back by libvirt is still libvirt's business",
+			in: `<domain><os firmware='efi'><type>hvm</type>` + ovmfLoader +
+				`<nvram template='` + varsQcow2 + `'>` + nvramFile + `</nvram></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn(), // not even the loader is checked
+		},
+		{
+			name:    "stateless loader is not checked against local files",
+			in:      `<domain><os><loader readonly='yes' type='pflash' stateless='yes'>/root-only/CODE.fd</loader></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn(),
+		},
+		{
+			name:    "loader we cannot read but that exists is fine",
+			in:      withNvram("<nvram template='" + varsFd + "'>"),
+			version: libvirt9_0,
+			probe:   existsIn(varsFd),
+			nvram:   map[string]presence{codeFd: present},
+		},
+		{
+			name:    "template we cannot read but that exists is left alone",
+			in:      storedDomainLibvirt9,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, varsFd),
+			nvram:   map[string]presence{varsQcow2: present},
+		},
+		{
 			name:    "firmware autoselection is libvirt's business",
 			in:      `<domain><os firmware='efi'><type>hvm</type><firmware><feature enabled='yes' name='secure-boot'/></firmware></os></domain>`,
 			version: libvirt9_0,
@@ -739,11 +767,38 @@ func TestReconfigure(t *testing.T) {
 		if err != nil || d.name != "new" || d.xml != "<domain>old vcpu=4</domain>" {
 			t.Fatalf("err=%v name=%q xml=%q", err, d.name, d.xml)
 		}
-		if err := rollback(); err != nil {
-			t.Fatal(err)
+		name, err := rollback(d)
+		if err != nil || name != "old" {
+			t.Fatalf("rollback: %q, %v", name, err)
 		}
 		if d.name != "old" || d.xml != "<domain>old</domain>" {
 			t.Fatalf("rollback left name=%q xml=%q", d.name, d.xml)
+		}
+	})
+
+	t.Run("rollback that renames back but cannot restore reports the old name", func(t *testing.T) {
+		d := newFakeDomain()
+		rollback, err := reconfigure(d, vm, generateFake)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.failOn["define"] = 2
+		name, err := rollback(d)
+		if err == nil || name != "old" || d.name != "old" || d.xml != "<domain>old vcpu=4</domain>" {
+			t.Fatalf("name=%q err=%v domain=%q/%q", name, err, d.name, d.xml)
+		}
+	})
+
+	t.Run("rollback that cannot rename back reports the new name", func(t *testing.T) {
+		d := newFakeDomain()
+		rollback, err := reconfigure(d, vm, generateFake)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.failOn["rename"] = 2
+		name, err := rollback(d)
+		if err == nil || name != "new" || d.name != "new" {
+			t.Fatalf("name=%q err=%v domain=%q", name, err, d.name)
 		}
 	})
 
@@ -771,14 +826,14 @@ func TestReconfigure(t *testing.T) {
 		}
 	})
 
-	t.Run("rename and restore both failing is reported as partial", func(t *testing.T) {
+	t.Run("rename and restore both failing is reported as partial, with the real name", func(t *testing.T) {
 		d := newFakeDomain()
 		d.failOn["rename"] = 1
 		d.failOn["define"] = 2
 		_, err := reconfigure(d, vm, generateFake)
 		var partial *PartialReconfigureError
-		if !errors.As(err, &partial) {
-			t.Fatalf("expected *PartialReconfigureError, got %v", err)
+		if !errors.As(err, &partial) || partial.Name != "old" {
+			t.Fatalf("expected *PartialReconfigureError naming \"old\", got %v", err)
 		}
 		if d.name != "old" || d.xml != "<domain>old vcpu=4</domain>" {
 			t.Fatalf("unexpected state name=%q xml=%q", d.name, d.xml)
@@ -791,6 +846,42 @@ func TestReconfigure(t *testing.T) {
 			t.Fatalf("err=%v renames=%v", err, d.renames)
 		}
 	})
+}
+
+// The XML this service redefines from must keep secrets such as the VNC
+// password, which a plain inactive dump hides. Uses libvirt's in-process
+// test driver; no daemon or VM involved.
+func TestInactiveXMLKeepsSecrets(t *testing.T) {
+	conn, err := libvirt.NewConnect("test:///default")
+	if err != nil {
+		t.Skipf("libvirt test driver unavailable: %v", err)
+	}
+	defer conn.Close()
+	dom, err := conn.DomainDefineXML(`<domain type='test'>
+  <name>secret-test</name>
+  <memory unit='MiB'>64</memory>
+  <os><type>hvm</type></os>
+  <devices><graphics type='vnc' port='-1' passwd='s3cret'/></devices>
+</domain>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dom.Undefine(); dom.Free() }()
+
+	plain, err := dom.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain, "s3cret") {
+		t.Skip("this libvirt does not hide secrets in a plain dump; nothing to compare")
+	}
+	got, err := libvirtDomainOps{conn: conn, domain: dom}.InactiveXML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "passwd='s3cret'") {
+		t.Fatalf("secret lost:\n%s", got)
+	}
 }
 
 // TestProbeFileOnDisk exercises the real file checks.

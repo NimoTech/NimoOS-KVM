@@ -721,9 +721,11 @@ func qemuSupportsGL() bool {
 
 // PartialReconfigureError means the domain was redefined with the new
 // settings but could not be renamed, and putting the previous definition
-// back failed too: the domain now has the new settings under its old name.
+// back failed too: the domain now has the new settings under Name, its old
+// name.
 type PartialReconfigureError struct {
-	Err error
+	Name string
+	Err  error
 }
 
 func (e *PartialReconfigureError) Error() string { return e.Err.Error() }
@@ -744,8 +746,10 @@ type libvirtDomainOps struct {
 }
 
 func (o libvirtDomainOps) Name() (string, error) { return o.domain.GetName() }
+
+// InactiveXML includes secrets, so redefining from it keeps them.
 func (o libvirtDomainOps) InactiveXML() (string, error) {
-	return o.domain.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
+	return o.domain.GetXMLDesc(inactiveXMLFlags)
 }
 func (o libvirtDomainOps) Define(xml string) error {
 	d, err := o.conn.DomainDefineXML(xml)
@@ -756,34 +760,48 @@ func (o libvirtDomainOps) Define(xml string) error {
 }
 func (o libvirtDomainOps) Rename(name string) error { return o.domain.Rename(name, 0) }
 
-// ReconfigureDomain redefines vm's domain from the VM model. On success it
-// returns a rollback function that restores the previous definition (and
-// name), for callers whose own commit fails afterwards. If the rename fails
-// after the redefine, the previous definition is put back before returning;
-// if that fails too, the error is a *PartialReconfigureError.
-func ReconfigureDomain(vm *model.VM) (rollback func() error, err error) {
+func withDomainOps(uuid string, fn func(domainOps) error) error {
 	conn, err := GetConnection()
 	if err != nil {
-		return nil, err
+		return err
 	}
+	domain, err := conn.LookupDomainByUUIDString(uuid)
+	if err != nil {
+		return fmt.Errorf("failed to find domain: %w", err)
+	}
+	defer domain.Free()
+	return fn(libvirtDomainOps{conn: conn, domain: domain})
+}
 
-	domain, err := conn.LookupDomainByUUIDString(vm.UUID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find domain: %w", err)
-	}
-	ops := libvirtDomainOps{conn: conn, domain: domain}
-	rollback, err = reconfigure(ops, vm, generateDomainXML)
-	if err != nil {
-		domain.Free()
+// ReconfigureDomain redefines vm's domain from the VM model. If the rename
+// fails after the redefine, the previous definition is put back before
+// returning; if that fails too, the error is a *PartialReconfigureError.
+//
+// On success it returns a rollback that restores the previous definition
+// and name, for callers whose own commit fails afterwards. Rollback returns
+// the domain's name afterwards, which is the new name if it could not even
+// rename it back: on error the domain keeps the new settings under that name.
+func ReconfigureDomain(vm *model.VM) (rollback func() (string, error), err error) {
+	var undo func(domainOps) (string, error)
+	if err := withDomainOps(vm.UUID, func(ops domainOps) error {
+		var err error
+		undo, err = reconfigure(ops, vm, generateDomainXML)
+		return err
+	}); err != nil {
 		return nil, err
 	}
-	return func() error {
-		defer domain.Free()
-		return rollback()
+	return func() (string, error) {
+		name := vm.Name
+		err := withDomainOps(vm.UUID, func(ops domainOps) error {
+			var err error
+			name, err = undo(ops)
+			return err
+		})
+		return name, err
 	}, nil
 }
 
-func reconfigure(ops domainOps, vm *model.VM, generate func(*model.VM, string) (string, error)) (func() error, error) {
+func reconfigure(ops domainOps, vm *model.VM, generate func(*model.VM, string) (string, error)) (func(domainOps) (string, error), error) {
 	origName, err := ops.Name()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get domain name: %w", err)
@@ -808,7 +826,7 @@ func reconfigure(ops domainOps, vm *model.VM, generate func(*model.VM, string) (
 	if vm.Name != origName {
 		if err := ops.Rename(vm.Name); err != nil {
 			if rbErr := ops.Define(origXML); rbErr != nil {
-				return nil, &PartialReconfigureError{Err: fmt.Errorf(
+				return nil, &PartialReconfigureError{Name: origName, Err: fmt.Errorf(
 					"failed to rename domain to %q (%v), and restoring its previous configuration failed: %w", vm.Name, err, rbErr)}
 			}
 			return nil, fmt.Errorf("failed to rename domain to %q (previous configuration restored): %w", vm.Name, err)
@@ -816,16 +834,16 @@ func reconfigure(ops domainOps, vm *model.VM, generate func(*model.VM, string) (
 		renamed = true
 	}
 
-	return func() error {
+	return func(ops domainOps) (string, error) {
 		if renamed {
 			if err := ops.Rename(origName); err != nil {
-				return fmt.Errorf("failed to rename domain back to %q: %w", origName, err)
+				return vm.Name, fmt.Errorf("failed to rename domain back to %q: %w", origName, err)
 			}
 		}
 		if err := ops.Define(origXML); err != nil {
-			return fmt.Errorf("failed to restore previous domain configuration: %w", err)
+			return origName, fmt.Errorf("failed to restore previous domain configuration: %w", err)
 		}
-		return nil
+		return origName, nil
 	}, nil
 }
 

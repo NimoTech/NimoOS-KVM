@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 
 var errNoUEFI = common.NewVMError(common.ErrCodeUEFIFirmwareUnavailable, "no ovmf", nil)
 
-func noRollback() error { return nil }
+func noRollback() (string, error) { return "", nil }
 
 // installHooks replaces every libvirt operation for one test; operations h
 // leaves nil fail the test if called.
@@ -34,9 +34,6 @@ func installHooks(t *testing.T, h TestHooks) {
 	if h.CheckUEFIFirmware == nil {
 		h.CheckUEFIFirmware = fail("CheckUEFIFirmware")
 	}
-	if h.CheckDomainStartable == nil {
-		h.CheckDomainStartable = fail("CheckDomainStartable")
-	}
 	if h.PrepareDomainForStart == nil {
 		h.PrepareDomainForStart = fail("PrepareDomainForStart")
 	}
@@ -44,7 +41,7 @@ func installHooks(t *testing.T, h TestHooks) {
 		h.StartDomainByUUID = fail("StartDomainByUUID")
 	}
 	if h.ReconfigureDomain == nil {
-		h.ReconfigureDomain = func(*model.VM) (func() error, error) {
+		h.ReconfigureDomain = func(*model.VM) (func() (string, error), error) {
 			t.Error("ReconfigureDomain should not be called")
 			return noRollback, nil
 		}
@@ -132,7 +129,7 @@ func TestUpdateVMRejectsSlashInNameBeforeTouchingLibvirt(t *testing.T) {
 func TestUpdateVMOfUEFIVMDoesNotRecheckHostFirmware(t *testing.T) {
 	useTempStorage(t)
 	var reconfigured model.VM
-	installHooks(t, TestHooks{ReconfigureDomain: func(vm *model.VM) (func() error, error) {
+	installHooks(t, TestHooks{ReconfigureDomain: func(vm *model.VM) (func() (string, error), error) {
 		reconfigured = *vm
 		return noRollback, nil
 	}}) // CheckUEFIFirmware fails the test if called
@@ -160,7 +157,7 @@ func TestUpdateVMSwitchToUEFIChecksThenCommits(t *testing.T) {
 	useTempStorage(t)
 	installHooks(t, TestHooks{
 		CheckUEFIFirmware: func(string) error { return nil },
-		ReconfigureDomain: func(*model.VM) (func() error, error) { return noRollback, nil },
+		ReconfigureDomain: func(*model.VM) (func() (string, error), error) { return noRollback, nil },
 	})
 	s := NewVMServiceForTest(stoppedBIOS)
 
@@ -177,7 +174,7 @@ func TestUpdateVMReconfigureFailureLeavesVMUnchanged(t *testing.T) {
 		useTempStorage(t)
 		installHooks(t, TestHooks{
 			CheckUEFIFirmware: func(string) error { return nil },
-			ReconfigureDomain: func(*model.VM) (func() error, error) { return nil, errNoUEFI },
+			ReconfigureDomain: func(*model.VM) (func() (string, error), error) { return nil, errNoUEFI },
 		})
 		s := NewVMServiceForTest(stoppedBIOS)
 		_, err := s.UpdateVM("vm1", &model.VM{Name: "new", Firmware: "uefi"})
@@ -189,7 +186,7 @@ func TestUpdateVMReconfigureFailureLeavesVMUnchanged(t *testing.T) {
 
 	t.Run("other errors stay generic", func(t *testing.T) {
 		useTempStorage(t)
-		installHooks(t, TestHooks{ReconfigureDomain: func(*model.VM) (func() error, error) { return nil, errors.New("libvirt down") }})
+		installHooks(t, TestHooks{ReconfigureDomain: func(*model.VM) (func() (string, error), error) { return nil, errors.New("libvirt down") }})
 		s := NewVMServiceForTest(stoppedBIOS)
 		_, err := s.UpdateVM("vm1", &model.VM{Name: "new"})
 		if err == nil || err.Error() != "Failed to update domain configuration" {
@@ -207,8 +204,8 @@ func TestUpdateVMPartialReconfigureFollowsTheDomain(t *testing.T) {
 	useTempStorage(t)
 	installHooks(t, TestHooks{
 		CheckUEFIFirmware: func(string) error { return nil },
-		ReconfigureDomain: func(*model.VM) (func() error, error) {
-			return nil, &libvirt.PartialReconfigureError{Err: errors.New("rename failed")}
+		ReconfigureDomain: func(*model.VM) (func() (string, error), error) {
+			return nil, &libvirt.PartialReconfigureError{Name: "old", Err: errors.New("rename failed")}
 		},
 	})
 	s := NewVMServiceForTest(stoppedBIOS)
@@ -229,7 +226,7 @@ func TestUpdateVMPartialReconfigureFollowsTheDomain(t *testing.T) {
 func TestUpdateVMSaveFailureRollsBackTheDomain(t *testing.T) {
 	dir := useTempStorage(t)
 	rolledBack := false
-	installHooks(t, TestHooks{ReconfigureDomain: func(*model.VM) (func() error, error) {
+	installHooks(t, TestHooks{ReconfigureDomain: func(*model.VM) (func() (string, error), error) {
 		// Make the save fail: replace the storage directory with a file.
 		storageDir := filepath.Join(dir, ".storage")
 		if err := os.RemoveAll(storageDir); err != nil {
@@ -238,7 +235,7 @@ func TestUpdateVMSaveFailureRollsBackTheDomain(t *testing.T) {
 		if err := os.WriteFile(storageDir, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		return func() error { rolledBack = true; return nil }, nil
+		return func() (string, error) { rolledBack = true; return "old", nil }, nil
 	}})
 	s := NewVMServiceForTest(stoppedBIOS)
 
@@ -285,7 +282,7 @@ func TestRestartVMChecksBeforeStopping(t *testing.T) {
 
 	t.Run("UEFI unavailable keeps its code", func(t *testing.T) {
 		useTempStorage(t)
-		installHooks(t, TestHooks{CheckDomainStartable: func(string) error { return errNoUEFI }})
+		installHooks(t, TestHooks{PrepareDomainForStart: func(string) error { return errNoUEFI }})
 		s := NewVMServiceForTest(running)
 		requireCode(t, s.RestartVM("vm1"), common.ErrCodeUEFIFirmwareUnavailable)
 		if s.vms["vm1"].State != "running" {
@@ -295,13 +292,88 @@ func TestRestartVMChecksBeforeStopping(t *testing.T) {
 
 	t.Run("any other check failure also stops the restart", func(t *testing.T) {
 		useTempStorage(t)
-		installHooks(t, TestHooks{CheckDomainStartable: func(string) error { return errors.New("access denied reading domain XML") }})
+		installHooks(t, TestHooks{PrepareDomainForStart: func(string) error { return errors.New("access denied reading domain XML") }})
 		s := NewVMServiceForTest(running)
 		if err := s.RestartVM("vm1"); err == nil || !strings.Contains(err.Error(), "access denied") {
 			t.Fatalf("unexpected error %v", err)
 		}
 		if s.vms["vm1"].State != "running" {
 			t.Fatal("VM must not be stopped")
+		}
+	})
+}
+
+func TestUpdateVMSaveFailureWithFailedRollbackFollowsTheDomain(t *testing.T) {
+	dir := useTempStorage(t)
+	installHooks(t, TestHooks{ReconfigureDomain: func(*model.VM) (func() (string, error), error) {
+		storageDir := filepath.Join(dir, ".storage")
+		if err := os.RemoveAll(storageDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(storageDir, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Renamed back to "old", but the old definition could not be restored.
+		return func() (string, error) { return "old", errors.New("define failed") }, nil
+	}})
+	s := NewVMServiceForTest(stoppedBIOS)
+
+	if _, err := s.UpdateVM("vm1", &model.VM{Name: "new", VCPU: 4}); err == nil {
+		t.Fatal("expected an error")
+	}
+	got := *s.vms["vm1"]
+	if got.Name != "old" || got.VCPU != 4 {
+		t.Fatalf("model should be old name + new settings, like the domain; got %+v", got)
+	}
+}
+
+var installedFromCD = model.VM{ID: "vm1", UUID: "uuid-1", Name: "vm", OSType: "Linux", Firmware: "uefi",
+	State: "stopped", ISO: "/isos/x.iso", BootFromDisk: false}
+
+func TestSwitchToDiskBoot(t *testing.T) {
+	t.Run("commits only after libvirt accepted it", func(t *testing.T) {
+		var reconfigured model.VM
+		installHooks(t, TestHooks{ReconfigureDomain: func(vm *model.VM) (func() (string, error), error) {
+			reconfigured = *vm
+			return noRollback, nil
+		}})
+		s := NewVMServiceForTest(installedFromCD)
+		switched, err := s.switchToDiskBoot("vm1")
+		if err != nil || !switched {
+			t.Fatalf("switched=%v err=%v", switched, err)
+		}
+		if !reconfigured.BootFromDisk || reconfigured.ISO != "" {
+			t.Fatalf("domain not reconfigured for disk boot: %+v", reconfigured)
+		}
+		if got := s.vms["vm1"]; !got.BootFromDisk || got.ISO != "" {
+			t.Fatalf("model not switched: %+v", got)
+		}
+	})
+
+	t.Run("failure keeps the ISO so the next shutdown retries", func(t *testing.T) {
+		installHooks(t, TestHooks{ReconfigureDomain: func(*model.VM) (func() (string, error), error) {
+			return nil, errors.New("define failed")
+		}})
+		s := NewVMServiceForTest(installedFromCD)
+		if _, err := s.switchToDiskBoot("vm1"); err == nil {
+			t.Fatal("expected an error")
+		}
+		if got := *s.vms["vm1"]; got != installedFromCD {
+			t.Fatalf("model changed: %+v", got)
+		}
+	})
+
+	t.Run("a VM started meanwhile is left for its next shutdown", func(t *testing.T) {
+		installHooks(t, TestHooks{}) // ReconfigureDomain fails the test if called
+		running := installedFromCD
+		running.State = "running"
+		s := NewVMServiceForTest(running)
+		switched, err := s.switchToDiskBoot("vm1")
+		if err != nil || switched {
+			t.Fatalf("switched=%v err=%v", switched, err)
+		}
+		if got := *s.vms["vm1"]; got.ISO == "" || got.BootFromDisk {
+			t.Fatalf("model changed: %+v", got)
 		}
 	})
 }

@@ -12,7 +12,6 @@ import (
 // changes, as variables so tests can run the service without libvirt or OVMF.
 var (
 	checkUEFIFirmware     = libvirt.CheckUEFIFirmware
-	checkDomainStartable  = libvirt.CheckDomainStartable
 	prepareDomainForStart = libvirt.PrepareDomainForStart
 	reconfigureDomain     = libvirt.ReconfigureDomain
 	startDomainByUUID     = libvirt.StartDomainByUUID
@@ -30,21 +29,17 @@ func isUEFIUnavailable(err error) bool {
 // packages (the HTTP handlers). Nil fields keep the current function.
 type TestHooks struct {
 	CheckUEFIFirmware     func(osType string) error
-	CheckDomainStartable  func(uuid string) error
 	PrepareDomainForStart func(uuid string) error
-	ReconfigureDomain     func(vm *model.VM) (func() error, error)
+	ReconfigureDomain     func(vm *model.VM) (func() (string, error), error)
 	StartDomainByUUID     func(uuid string) error
 }
 
 // SetTestHooks installs h and returns a function that restores the previous
 // operations. Only for tests.
 func SetTestHooks(h TestHooks) (restore func()) {
-	c, cs, p, r, st := checkUEFIFirmware, checkDomainStartable, prepareDomainForStart, reconfigureDomain, startDomainByUUID
+	c, p, r, st := checkUEFIFirmware, prepareDomainForStart, reconfigureDomain, startDomainByUUID
 	if h.CheckUEFIFirmware != nil {
 		checkUEFIFirmware = h.CheckUEFIFirmware
-	}
-	if h.CheckDomainStartable != nil {
-		checkDomainStartable = h.CheckDomainStartable
 	}
 	if h.PrepareDomainForStart != nil {
 		prepareDomainForStart = h.PrepareDomainForStart
@@ -56,7 +51,7 @@ func SetTestHooks(h TestHooks) (restore func()) {
 		startDomainByUUID = h.StartDomainByUUID
 	}
 	return func() {
-		checkUEFIFirmware, checkDomainStartable, prepareDomainForStart, reconfigureDomain, startDomainByUUID = c, cs, p, r, st
+		checkUEFIFirmware, prepareDomainForStart, reconfigureDomain, startDomainByUUID = c, p, r, st
 	}
 }
 

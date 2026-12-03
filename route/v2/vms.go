@@ -33,13 +33,16 @@ func (r *VMRoutes) GetVM(c echo.Context) error {
 	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]interface{}{"data": vm}))
 }
 
-// vmErrorStatus maps errors the caller can fix by changing the request (such
-// as asking for UEFI on a host without UEFI firmware) to 400; everything else
-// stays 500 as before.
+// vmErrorStatus maps errors the caller can fix by changing the request
+// (asking for UEFI on a host without UEFI firmware, an invalid VM name) to
+// 400; everything else stays 500 as before.
 func vmErrorStatus(err error) int {
 	var vmErr *common.VMError
-	if errors.As(err, &vmErr) && vmErr.Code == common.ErrCodeUEFIFirmwareUnavailable {
-		return http.StatusBadRequest
+	if errors.As(err, &vmErr) {
+		switch vmErr.Code {
+		case common.ErrCodeUEFIFirmwareUnavailable, common.ErrInvalidVMName.Code:
+			return http.StatusBadRequest
+		}
 	}
 	return http.StatusInternalServerError
 }

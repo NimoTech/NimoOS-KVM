@@ -113,7 +113,7 @@ func TestHandlersReturnUEFIUnavailableAs400(t *testing.T) {
 	t.Run("restart", func(t *testing.T) {
 		running := stoppedBIOS
 		running.State = "running"
-		e, _ := setup(t, service.TestHooks{CheckDomainStartable: func(string) error { return errNoUEFI }}, running)
+		e, _ := setup(t, service.TestHooks{PrepareDomainForStart: func(string) error { return errNoUEFI }}, running)
 		status, body := do(t, e, http.MethodPost, "/vms/vm1/restart", "")
 		requireUEFIResponse(t, status, body)
 	})
@@ -130,5 +130,13 @@ func TestHandlersKeepOtherErrorsAs500(t *testing.T) {
 	}
 	if _, hasCode := body["code"]; hasCode {
 		t.Fatalf("plain errors carry no code: %v", body)
+	}
+}
+
+func TestUpdateRejectsSlashInNameAs400(t *testing.T) {
+	e, _ := setup(t, service.TestHooks{}, stoppedBIOS)
+	status, body := do(t, e, http.MethodPut, "/vms/vm1", `{"name":"a/b"}`)
+	if status != http.StatusBadRequest || body["code"] != "INVALID_VM_NAME" {
+		t.Fatalf("status %d body %v", status, body)
 	}
 }
