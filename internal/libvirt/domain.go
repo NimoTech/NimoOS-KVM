@@ -19,7 +19,7 @@ func CreateDomain(vm *model.VM) error {
 		return err
 	}
 
-	xml, err := generateDomainXML(vm)
+	xml, err := generateDomainXML(vm, "")
 	if err != nil {
 		return err
 	}
@@ -275,7 +275,11 @@ func ListSnapshots(domain *libvirt.Domain) ([]libvirt.DomainSnapshot, error) {
 	return snapshots, nil
 }
 
-func generateDomainXML(vm *model.VM) (string, error) {
+// generateDomainXML renders the full domain XML for vm. For a UEFI VM,
+// existingFirmwareXML is the <loader> and <nvram> of the already-defined
+// domain (see existingUEFIFirmwareXML), kept as they are; when it is empty
+// the firmware is resolved as for a new VM.
+func generateDomainXML(vm *model.VM, existingFirmwareXML string) (string, error) {
 	xmlVM := *vm
 	if xmlVM.NetworkMode != model.NetworkModeNAT && xmlVM.NetworkMode != "" && xmlVM.NetworkInterface != "" {
 		bridgeName, err := EnsureBridgeForInterface(xmlVM.NetworkInterface)
@@ -508,11 +512,14 @@ func generateDomainXML(vm *model.VM) (string, error) {
 	// OS Section
 	var osSection string
 	if xmlVM.Firmware == "uefi" {
-		fw, err := ResolveUEFIFirmware(xmlVM.OSType)
-		if err != nil {
-			return "", err
+		firmwareXML := existingFirmwareXML
+		if firmwareXML == "" {
+			var err error
+			if firmwareXML, err = NewUEFIFirmwareXML(xmlVM.OSType); err != nil {
+				return "", err
+			}
 		}
-		osSection = buildUEFIOSSection(machineType, fw, bootOrder)
+		osSection = buildOSSectionWithFirmware(machineType, firmwareXML, bootOrder)
 	} else {
 		osSection = fmt.Sprintf(`<os>
     <type arch='x86_64' machine='%s'>hvm</type>
@@ -723,10 +730,23 @@ func ReconfigureDomain(vm *model.VM) error {
 		return fmt.Errorf("failed to get domain name: %w", err)
 	}
 
+	// A VM that stays UEFI keeps its own loader and NVRAM (file, template,
+	// formats); only a switch to UEFI picks firmware afresh.
+	var existingFirmwareXML string
+	if vm.Firmware == "uefi" {
+		currentXML, err := domain.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
+		if err != nil {
+			return fmt.Errorf("failed to get domain XML: %w", err)
+		}
+		if existingFirmwareXML, err = existingUEFIFirmwareXML(currentXML); err != nil {
+			return err
+		}
+	}
+
 	savedName := vm.Name
 	xmlVM := *vm
 	xmlVM.Name = origName
-	xml, err := generateDomainXML(&xmlVM)
+	xml, err := generateDomainXML(&xmlVM, existingFirmwareXML)
 	if err != nil {
 		return err
 	}

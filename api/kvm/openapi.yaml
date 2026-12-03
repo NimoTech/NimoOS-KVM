@@ -174,6 +174,14 @@ components:
         iso:
           type: string
           description: ISO image ID
+        firmware:
+          type: string
+          enum: [bios, uefi]
+          default: bios
+          description: >-
+            VM firmware. uefi is refused with code UEFI_FIRMWARE_UNAVAILABLE
+            (HTTP 400) when the host has no usable UEFI firmware; see
+            Settings.uefiAvailable.
 
     SaveSettingsRequest:
       type: object
@@ -243,6 +251,7 @@ components:
           example: false
         message:
           type: string
+          example: "[UEFI_FIRMWARE_UNAVAILABLE] UEFI firmware (ovmf) is not installed on this host; choose BIOS, or install the ovmf package and try again (missing: /usr/share/OVMF/OVMF_CODE_4M.fd, /usr/share/OVMF/OVMF_VARS_4M.fd)"
         code:
           type: string
           description: Stable error code, when there is one (e.g. UEFI_FIRMWARE_UNAVAILABLE)
@@ -288,7 +297,13 @@ paths:
                   success:
                     type: integer
         "400":
-          description: Bad request
+          description: Bad request, e.g. UEFI was requested but the host has no usable UEFI firmware (code UEFI_FIRMWARE_UNAVAILABLE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal error
           content:
             application/json:
               schema:
@@ -316,6 +331,43 @@ paths:
                     $ref: "#/components/schemas/VM"
         "404":
           description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    put:
+      summary: Update VM settings (VM must be stopped)
+      tags: [VM Management]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateVMRequest"
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/VM"
+        "400":
+          description: Switching to UEFI was refused because the host has no usable UEFI firmware (code UEFI_FIRMWARE_UNAVAILABLE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal error
           content:
             application/json:
               schema:
@@ -360,6 +412,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ResponseOK"
+        "400":
+          description: The UEFI VM cannot start because its firmware is missing from this host (code UEFI_FIRMWARE_UNAVAILABLE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /vms/{id}/stop:
     post:
@@ -396,6 +460,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ResponseOK"
+        "400":
+          description: The UEFI VM cannot start because its firmware is missing from this host (code UEFI_FIRMWARE_UNAVAILABLE)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Internal error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /isos:
     get:

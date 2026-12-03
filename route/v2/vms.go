@@ -132,7 +132,7 @@ func (r *VMRoutes) StopVM(c echo.Context) error {
 func (r *VMRoutes) RestartVM(c echo.Context) error {
 	id := c.Param("id")
 	if err := service.MyService.VM().RestartVM(id); err != nil {
-		return c.JSON(http.StatusInternalServerError, common.ErrorResponse(err.Error()))
+		return c.JSON(vmErrorStatus(err), common.ErrorResponseFromError(err))
 	}
 	return c.JSON(http.StatusOK, common.SuccessResponse(map[string]string{"status": "restarted"}))
 }

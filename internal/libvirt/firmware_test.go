@@ -1,6 +1,7 @@
 package libvirt
 
 import (
+	"encoding/xml"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/NimoTech/NimoOS-KVM/common"
+	"github.com/NimoTech/NimoOS-KVM/model"
 )
 
 const (
@@ -26,12 +28,26 @@ var (
 	varsMsQcow2 = "/usr/share/OVMF/OVMF_VARS_4M.ms.qcow2"
 )
 
-func existsIn(files ...string) func(string) bool {
-	set := make(map[string]bool, len(files))
+// probeMap is a fileProbe over path -> format.
+type probeMap map[string]string
+
+func (m probeMap) probe(p string) (bool, string) {
+	f, ok := m[p]
+	return ok, f
+}
+
+// existsIn is a probe in which the listed files exist, with the format their
+// name suggests.
+func existsIn(files ...string) fileProbe {
+	m := probeMap{}
 	for _, f := range files {
-		set[f] = true
+		if strings.HasSuffix(f, ".qcow2") {
+			m[f] = NvramTemplateQcow2
+		} else {
+			m[f] = NvramTemplateRaw
+		}
 	}
-	return func(p string) bool { return set[p] }
+	return m.probe
 }
 
 func requireUEFIUnavailable(t *testing.T, err error) *common.VMError {
@@ -54,32 +70,40 @@ func TestResolveUEFIFirmware(t *testing.T) {
 		name         string
 		secureBoot   bool
 		version      uint32
-		files        []string
-		wantErr      bool
+		probe        fileProbe
+		wantMissing  []string
 		wantLoader   string
 		wantTemplate string
 		wantFormat   string
 	}{
 		{
-			name:    "firmware missing (ovmf not installed, as on 118)",
-			version: libvirt9_0,
-			wantErr: true,
+			name:        "firmware missing (ovmf not installed, as on 118)",
+			version:     libvirt9_0,
+			probe:       existsIn(),
+			wantMissing: []string{codeFd, varsFd},
 		},
 		{
-			name:    "firmware missing on new libvirt",
-			version: libvirt11_0,
-			wantErr: true,
+			name:        "firmware missing on new libvirt",
+			version:     libvirt11_0,
+			probe:       existsIn(),
+			wantMissing: []string{codeFd, varsFd},
 		},
 		{
-			name:    "VARS template present but CODE missing",
-			version: libvirt9_0,
-			files:   []string{varsFd, varsQcow2},
-			wantErr: true,
+			name:        "VARS templates present but CODE missing",
+			version:     libvirt9_0,
+			probe:       existsIn(varsFd, varsQcow2),
+			wantMissing: []string{codeFd},
+		},
+		{
+			name:        "CODE missing on 10.10 with only a qcow2 template lists only CODE",
+			version:     libvirt10_10,
+			probe:       existsIn(varsQcow2),
+			wantMissing: []string{codeFd},
 		},
 		{
 			name:         "only .fd, libvirt 9.0",
 			version:      libvirt9_0,
-			files:        []string{codeFd, varsFd},
+			probe:        existsIn(codeFd, varsFd),
 			wantLoader:   codeFd,
 			wantTemplate: varsFd,
 			wantFormat:   NvramTemplateRaw,
@@ -87,7 +111,7 @@ func TestResolveUEFIFirmware(t *testing.T) {
 		{
 			name:         "only .fd, libvirt 10.10",
 			version:      libvirt10_10,
-			files:        []string{codeFd, varsFd},
+			probe:        existsIn(codeFd, varsFd),
 			wantLoader:   codeFd,
 			wantTemplate: varsFd,
 			wantFormat:   NvramTemplateRaw,
@@ -95,7 +119,7 @@ func TestResolveUEFIFirmware(t *testing.T) {
 		{
 			name:         "qcow2 template present, libvirt 9.0 falls back to .fd",
 			version:      libvirt9_0,
-			files:        []string{codeFd, varsFd, varsQcow2},
+			probe:        existsIn(codeFd, varsFd, varsQcow2),
 			wantLoader:   codeFd,
 			wantTemplate: varsFd,
 			wantFormat:   NvramTemplateRaw,
@@ -103,7 +127,7 @@ func TestResolveUEFIFirmware(t *testing.T) {
 		{
 			name:         "qcow2 template present, libvirt 10.9 falls back to .fd",
 			version:      libvirt10_9,
-			files:        []string{codeFd, varsFd, varsQcow2},
+			probe:        existsIn(codeFd, varsFd, varsQcow2),
 			wantLoader:   codeFd,
 			wantTemplate: varsFd,
 			wantFormat:   NvramTemplateRaw,
@@ -111,7 +135,7 @@ func TestResolveUEFIFirmware(t *testing.T) {
 		{
 			name:         "qcow2 template present, libvirt 10.10 uses qcow2",
 			version:      libvirt10_10,
-			files:        []string{codeFd, varsFd, varsQcow2},
+			probe:        existsIn(codeFd, varsFd, varsQcow2),
 			wantLoader:   codeFd,
 			wantTemplate: varsQcow2,
 			wantFormat:   NvramTemplateQcow2,
@@ -119,29 +143,37 @@ func TestResolveUEFIFirmware(t *testing.T) {
 		{
 			name:         "qcow2 template present, libvirt 11.0 uses qcow2",
 			version:      libvirt11_0,
-			files:        []string{codeFd, varsFd, varsQcow2},
+			probe:        existsIn(codeFd, varsFd, varsQcow2),
 			wantLoader:   codeFd,
 			wantTemplate: varsQcow2,
 			wantFormat:   NvramTemplateQcow2,
+		},
+		{
+			name:         "a .qcow2 file that is not qcow2 inside is not used",
+			version:      libvirt10_10,
+			probe:        probeMap{codeFd: "raw", varsFd: "raw", varsQcow2: "raw"}.probe,
+			wantLoader:   codeFd,
+			wantTemplate: varsFd,
+			wantFormat:   NvramTemplateRaw,
 		},
 		{
 			name:         "only qcow2 template, libvirt 10.10 uses it",
 			version:      libvirt10_10,
-			files:        []string{codeFd, varsQcow2},
+			probe:        existsIn(codeFd, varsQcow2),
 			wantLoader:   codeFd,
 			wantTemplate: varsQcow2,
 			wantFormat:   NvramTemplateQcow2,
 		},
 		{
-			name:    "only qcow2 template, libvirt 9.0 cannot use it",
-			version: libvirt9_0,
-			files:   []string{codeFd, varsQcow2},
-			wantErr: true,
+			name:        "only qcow2 template, libvirt 9.0 cannot use it",
+			version:     libvirt9_0,
+			probe:       existsIn(codeFd, varsQcow2),
+			wantMissing: []string{varsFd},
 		},
 		{
 			name:         "unknown libvirt version takes the raw path",
 			version:      0,
-			files:        []string{codeFd, varsFd, varsQcow2},
+			probe:        existsIn(codeFd, varsFd, varsQcow2),
 			wantLoader:   codeFd,
 			wantTemplate: varsFd,
 			wantFormat:   NvramTemplateRaw,
@@ -150,7 +182,7 @@ func TestResolveUEFIFirmware(t *testing.T) {
 			name:         "Windows uses the Secure Boot (.ms) pair",
 			secureBoot:   true,
 			version:      libvirt9_0,
-			files:        []string{codeFd, varsFd, codeMsFd, varsMsFd, varsMsQcow2},
+			probe:        existsIn(codeFd, varsFd, codeMsFd, varsMsFd, varsMsQcow2),
 			wantLoader:   codeMsFd,
 			wantTemplate: varsMsFd,
 			wantFormat:   NvramTemplateRaw,
@@ -159,27 +191,30 @@ func TestResolveUEFIFirmware(t *testing.T) {
 			name:         "Windows on libvirt 10.10 uses the .ms qcow2 template",
 			secureBoot:   true,
 			version:      libvirt10_10,
-			files:        []string{codeMsFd, varsMsFd, varsMsQcow2},
+			probe:        existsIn(codeMsFd, varsMsFd, varsMsQcow2),
 			wantLoader:   codeMsFd,
 			wantTemplate: varsMsQcow2,
 			wantFormat:   NvramTemplateQcow2,
 		},
 		{
-			name:       "Windows without the .ms files is unavailable even if the plain pair exists",
-			secureBoot: true,
-			version:    libvirt9_0,
-			files:      []string{codeFd, varsFd},
-			wantErr:    true,
+			name:        "Windows without the .ms files is unavailable even if the plain pair exists",
+			secureBoot:  true,
+			version:     libvirt9_0,
+			probe:       existsIn(codeFd, varsFd),
+			wantMissing: []string{codeMsFd, varsMsFd},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fw, err := resolveUEFIFirmware(tt.secureBoot, tt.version, existsIn(tt.files...))
-			if tt.wantErr {
+			fw, missing, err := resolveUEFIFirmware(tt.secureBoot, tt.version, tt.probe)
+			if tt.wantMissing != nil {
 				requireUEFIUnavailable(t, err)
 				if fw != nil {
 					t.Fatalf("expected no firmware, got %+v", fw)
+				}
+				if strings.Join(missing, ",") != strings.Join(tt.wantMissing, ",") {
+					t.Fatalf("missing = %v, want %v", missing, tt.wantMissing)
 				}
 				return
 			}
@@ -195,7 +230,7 @@ func TestResolveUEFIFirmware(t *testing.T) {
 }
 
 func TestResolveUEFIFirmwareErrorMessages(t *testing.T) {
-	_, err := resolveUEFIFirmware(false, libvirt9_0, existsIn())
+	_, _, err := resolveUEFIFirmware(false, libvirt9_0, existsIn())
 	vmErr := requireUEFIUnavailable(t, err)
 	for _, want := range []string{"ovmf", "BIOS", codeFd, varsFd} {
 		if !strings.Contains(vmErr.Message, want) {
@@ -203,7 +238,7 @@ func TestResolveUEFIFirmwareErrorMessages(t *testing.T) {
 		}
 	}
 
-	_, err = resolveUEFIFirmware(false, libvirt9_0, existsIn(codeFd, varsQcow2))
+	_, _, err = resolveUEFIFirmware(false, libvirt9_0, existsIn(codeFd, varsQcow2))
 	vmErr = requireUEFIUnavailable(t, err)
 	for _, want := range []string{"qcow2", "9.0.0", "10.10.0", varsFd} {
 		if !strings.Contains(vmErr.Message, want) {
@@ -252,11 +287,18 @@ func TestUEFIStatus(t *testing.T) {
 		if s.Code != common.ErrCodeUEFIFirmwareUnavailable || s.Reason == "" {
 			t.Fatalf("expected code and reason, got %+v", s)
 		}
-		if len(s.MissingFiles) != 2 || s.MissingFiles[0] != codeFd || s.MissingFiles[1] != varsFd {
+		if strings.Join(s.MissingFiles, ",") != codeFd+","+varsFd {
 			t.Fatalf("unexpected missing files %v", s.MissingFiles)
 		}
 		if s.LibvirtVersion != "9.0.0" {
 			t.Fatalf("unexpected libvirt version %q", s.LibvirtVersion)
+		}
+	})
+
+	t.Run("missing files match the decision", func(t *testing.T) {
+		s := uefiStatus(libvirt10_10, existsIn(varsQcow2))
+		if s.Available || strings.Join(s.MissingFiles, ",") != codeFd {
+			t.Fatalf("only CODE should be missing, got %+v", s)
 		}
 	})
 
@@ -281,33 +323,40 @@ func TestUEFIStatus(t *testing.T) {
 	})
 }
 
-func TestBuildUEFIOSSection(t *testing.T) {
-	bootOrder := "<boot dev='cdrom'/>"
+func TestBuildUEFIFirmwareXML(t *testing.T) {
+	raw := &UEFIFirmware{Loader: codeFd, NvramTemplate: varsFd, TemplateFormat: NvramTemplateRaw}
+	qcow2 := &UEFIFirmware{Loader: codeFd, NvramTemplate: varsQcow2, TemplateFormat: NvramTemplateQcow2}
 
-	raw := buildUEFIOSSection("q35", &UEFIFirmware{Loader: codeFd, NvramTemplate: varsFd, TemplateFormat: NvramTemplateRaw}, bootOrder)
-	for _, want := range []string{
-		"<loader readonly='yes' type='pflash'>" + codeFd + "</loader>",
-		"<nvram template='" + varsFd + "'/>",
-		bootOrder,
-	} {
-		if !strings.Contains(raw, want) {
-			t.Errorf("raw os section missing %q:\n%s", want, raw)
-		}
+	cases := []struct {
+		name    string
+		fw      *UEFIFirmware
+		version uint32
+		want    string
+	}{
+		{"raw on 9.0 has no format attributes", raw, libvirt9_0, "<nvram template='" + varsFd + "'/>"},
+		{"raw on 10.9 has no format attributes", raw, libvirt10_9, "<nvram template='" + varsFd + "'/>"},
+		{"raw on 10.10 is explicit", raw, libvirt10_10, "<nvram template='" + varsFd + "' templateFormat='raw' format='raw'/>"},
+		{"qcow2 on 10.10 sets both formats", qcow2, libvirt10_10, "<nvram template='" + varsQcow2 + "' templateFormat='qcow2' format='qcow2'/>"},
 	}
-	if strings.Contains(raw, "templateFormat") {
-		t.Errorf("raw os section must not use templateFormat (libvirt < 10.10 drops it):\n%s", raw)
-	}
-
-	qcow2 := buildUEFIOSSection("q35", &UEFIFirmware{Loader: codeFd, NvramTemplate: varsQcow2, TemplateFormat: NvramTemplateQcow2}, bootOrder)
-	if !strings.Contains(qcow2, "<nvram template='"+varsQcow2+"' templateFormat='qcow2'/>") {
-		t.Errorf("qcow2 os section missing templateFormat:\n%s", qcow2)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := buildUEFIFirmwareXML(c.fw, c.version)
+			if !strings.Contains(got, "<loader readonly='yes' type='pflash'>"+codeFd+"</loader>") || !strings.Contains(got, c.want) {
+				t.Fatalf("got %q, want it to contain %q", got, c.want)
+			}
+		})
 	}
 }
 
 // The <os> block of omarchy-450-test as libvirt 9.0 stored it on 118
-// (virsh dumpxml --inactive): templateFormat was dropped on define.
+// (virsh dumpxml --inactive): templateFormat was dropped on define. A
+// <metadata> element with an unrelated <nvram> comes first, to make sure only
+// /domain/os/nvram is touched.
 const storedDomainLibvirt9 = `<domain type='kvm'>
   <name>omarchy-450-test</name>
+  <metadata>
+    <app:info xmlns:app="http://example.com/app"><app:os><nvram template='/elsewhere.qcow2'/></app:os></app:info>
+  </metadata>
   <os>
     <type arch='x86_64' machine='pc-q35-7.2'>hvm</type>
     <loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE_4M.fd</loader>
@@ -318,124 +367,270 @@ const storedDomainLibvirt9 = `<domain type='kvm'>
 
 const nvramFile = "/var/lib/libvirt/qemu/nvram/omarchy-450-test_VARS.fd"
 
-func TestRewriteNvramTemplate(t *testing.T) {
-	rawFw := &UEFIFirmware{Loader: codeFd, NvramTemplate: varsFd, TemplateFormat: NvramTemplateRaw}
-	qcow2Fw := &UEFIFirmware{Loader: codeFd, NvramTemplate: varsQcow2, TemplateFormat: NvramTemplateQcow2}
-
-	t.Run("qcow2 template on libvirt 9.0 is pointed at the .fd", func(t *testing.T) {
-		got, changed := rewriteNvramTemplate(storedDomainLibvirt9, rawFw, libvirt9_0, existsIn(codeFd, varsFd, varsQcow2))
-		if !changed {
-			t.Fatal("expected the template to be rewritten")
-		}
-		want := "<nvram template='" + varsFd + "'>" + nvramFile + "</nvram>"
-		if !strings.Contains(got, want) {
-			t.Fatalf("expected %q in:\n%s", want, got)
-		}
-		if strings.Count(got, "<nvram") != 1 || strings.Contains(got, ".qcow2") {
-			t.Fatalf("unexpected result:\n%s", got)
-		}
-	})
-
-	t.Run("missing template file is replaced", func(t *testing.T) {
-		got, changed := rewriteNvramTemplate(storedDomainLibvirt9, rawFw, libvirt10_10, existsIn(codeFd, varsFd))
-		if !changed || !strings.Contains(got, "template='"+varsFd+"'") {
-			t.Fatalf("expected rewrite to .fd, changed=%v:\n%s", changed, got)
-		}
-	})
-
-	t.Run("existing NVRAM file is left alone", func(t *testing.T) {
-		got, changed := rewriteNvramTemplate(storedDomainLibvirt9, rawFw, libvirt9_0, existsIn(codeFd, varsFd, varsQcow2, nvramFile))
-		if changed || got != storedDomainLibvirt9 {
-			t.Fatalf("expected no change, got:\n%s", got)
-		}
-	})
-
-	t.Run("usable qcow2 template on libvirt 10.10 is left alone", func(t *testing.T) {
-		in := strings.Replace(storedDomainLibvirt9, "OVMF_VARS_4M.qcow2'", "OVMF_VARS_4M.qcow2' templateFormat='qcow2' format='qcow2'", 1)
-		got, changed := rewriteNvramTemplate(in, qcow2Fw, libvirt10_10, existsIn(codeFd, varsFd, varsQcow2))
-		if changed || got != in {
-			t.Fatalf("expected no change, got:\n%s", got)
-		}
-	})
-
-	t.Run("usable raw template is left alone", func(t *testing.T) {
-		in := strings.Replace(storedDomainLibvirt9, varsQcow2, varsFd, 1)
-		got, changed := rewriteNvramTemplate(in, rawFw, libvirt9_0, existsIn(codeFd, varsFd))
-		if changed || got != in {
-			t.Fatalf("expected no change, got:\n%s", got)
-		}
-	})
-
-	t.Run("templateFormat and format are dropped when falling back to raw", func(t *testing.T) {
-		in := `<os><nvram template="/usr/share/OVMF/OVMF_VARS_4M.qcow2" templateFormat="qcow2" format="qcow2"/></os>`
-		got, changed := rewriteNvramTemplate(in, rawFw, libvirt10_10, existsIn(codeFd, varsFd))
-		want := `<os><nvram template='` + varsFd + `'/></os>`
-		if !changed || got != want {
-			t.Fatalf("got %q, want %q", got, want)
-		}
-	})
-
-	t.Run("missing raw template is replaced by a usable qcow2 one", func(t *testing.T) {
-		in := `<os><nvram template='/usr/share/OVMF/OVMF_VARS_4M.fd'/></os>`
-		got, changed := rewriteNvramTemplate(in, qcow2Fw, libvirt10_10, existsIn(codeFd, varsQcow2))
-		want := `<os><nvram template='` + varsQcow2 + `' templateFormat='qcow2'/></os>`
-		if !changed || got != want {
-			t.Fatalf("got %q, want %q", got, want)
-		}
-	})
-
-	t.Run("BIOS domain without nvram is untouched", func(t *testing.T) {
-		in := "<domain><os><type>hvm</type><boot dev='hd'/></os></domain>"
-		got, changed := rewriteNvramTemplate(in, rawFw, libvirt9_0, existsIn())
-		if changed || got != in {
-			t.Fatalf("expected no change, got %q", got)
-		}
-	})
-
-	t.Run("nvram without template is untouched", func(t *testing.T) {
-		in := "<os><nvram>/var/lib/libvirt/qemu/nvram/x_VARS.fd</nvram></os>"
-		got, changed := rewriteNvramTemplate(in, rawFw, libvirt9_0, existsIn())
-		if changed || got != in {
-			t.Fatalf("expected no change, got %q", got)
-		}
-	})
+func withNvram(newTag string) string {
+	return strings.Replace(storedDomainLibvirt9, "<nvram template='/usr/share/OVMF/OVMF_VARS_4M.qcow2'>", newTag, 1)
 }
 
-// TestResolveUEFIFirmwareOnDisk exercises the real file checks against a
-// temporary OVMF directory.
-func TestResolveUEFIFirmwareOnDisk(t *testing.T) {
+func TestPlanUEFIStart(t *testing.T) {
+	tests := []struct {
+		name        string
+		in          string
+		version     uint32
+		probe       fileProbe
+		wantErr     string // substring; "" means no error
+		wantMissing string
+		want        string // expected XML; "" means unchanged
+	}{
+		{
+			name:    "9.0: qcow2 template is pointed at the .fd, path kept",
+			in:      storedDomainLibvirt9,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, varsFd, varsQcow2),
+			want:    withNvram("<nvram template='" + varsFd + "'>"),
+		},
+		{
+			name:    "existing NVRAM file is reused even when ovmf's VARS templates are gone",
+			in:      storedDomainLibvirt9,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, nvramFile),
+		},
+		{
+			name:        "missing loader is refused",
+			in:          storedDomainLibvirt9,
+			version:     libvirt9_0,
+			probe:       existsIn(varsFd, nvramFile),
+			wantErr:     "missing",
+			wantMissing: codeFd,
+		},
+		{
+			name:    "no usable template and no NVRAM file is refused",
+			in:      storedDomainLibvirt9,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, varsQcow2),
+			wantErr: "10.10.0",
+		},
+		{
+			name:    "usable raw template on 9.0 is left alone",
+			in:      withNvram("<nvram template='" + varsFd + "'>"),
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, varsFd),
+		},
+		{
+			name:    "10.10: raw template with a path gets explicit raw formats",
+			in:      withNvram("<nvram template='" + varsFd + "'>"),
+			version: libvirt10_10,
+			probe:   existsIn(codeFd, varsFd),
+			want:    withNvram("<nvram template='" + varsFd + "' templateFormat='raw' format='raw'>"),
+		},
+		{
+			name:    "10.10: raw template gone, qcow2 one used with matching NVRAM format",
+			in:      withNvram("<nvram template='" + varsFd + "'>"),
+			version: libvirt10_10,
+			probe:   existsIn(codeFd, varsQcow2),
+			want:    withNvram("<nvram template='" + varsQcow2 + "' templateFormat='qcow2' format='qcow2'>"),
+		},
+		{
+			name:    "10.10: upgraded from 9.0, qcow2 template without templateFormat gets it",
+			in:      storedDomainLibvirt9,
+			version: libvirt10_10,
+			probe:   existsIn(codeFd, varsFd, varsQcow2),
+			want:    withNvram("<nvram template='" + varsQcow2 + "' templateFormat='qcow2' format='qcow2'>"),
+		},
+		{
+			name:    "10.10: already explicit and usable is left alone",
+			in:      withNvram("<nvram template='" + varsQcow2 + "' templateFormat='qcow2' format='qcow2'>"),
+			version: libvirt10_10,
+			probe:   existsIn(codeFd, varsQcow2),
+		},
+		{
+			name:    "10.10: a format that disagrees with the file is corrected",
+			in:      withNvram("<nvram template='" + varsQcow2 + "' templateFormat='qcow2' format='raw'>"),
+			version: libvirt10_10,
+			probe:   existsIn(codeFd, varsQcow2),
+			want:    withNvram("<nvram template='" + varsQcow2 + "' templateFormat='qcow2' format='qcow2'>"),
+		},
+		{
+			name:    "9.x: stale format attributes are removed with the rewrite",
+			in:      withNvram("<nvram template='" + varsQcow2 + "' format='qcow2'>"),
+			version: 9005000,
+			probe:   existsIn(codeFd, varsFd, varsQcow2),
+			want:    withNvram("<nvram template='" + varsFd + "'>"),
+		},
+		{
+			name:    "custom loader with an unusable template is refused",
+			in:      strings.Replace(storedDomainLibvirt9, "/usr/share/OVMF/OVMF_CODE_4M.fd", "/opt/fw/CODE.fd", 1),
+			version: libvirt9_0,
+			probe:   existsIn("/opt/fw/CODE.fd", codeFd, varsFd, varsQcow2),
+			wantErr: "custom loader",
+		},
+		{
+			name:    "custom loader with a usable template is left alone",
+			in:      strings.Replace(withNvram("<nvram template='/opt/fw/VARS.fd'>"), "/usr/share/OVMF/OVMF_CODE_4M.fd", "/opt/fw/CODE.fd", 1),
+			version: libvirt9_0,
+			probe:   existsIn("/opt/fw/CODE.fd", "/opt/fw/VARS.fd"),
+		},
+		{
+			name:    "Secure Boot loader gets the .ms template",
+			in:      strings.Replace(withNvram("<nvram template='"+varsMsQcow2+"'>"), codeFd, codeMsFd, 1),
+			version: libvirt9_0,
+			probe:   existsIn(codeMsFd, varsMsFd, varsMsQcow2),
+			want:    strings.Replace(withNvram("<nvram template='"+varsMsFd+"'>"), codeFd, codeMsFd, 1),
+		},
+		{
+			name: "self-closing nvram without a path stays self-closing",
+			in: `<domain><os><loader readonly='yes' type='pflash'>` + codeFd + `</loader>` +
+				`<nvram template="` + varsQcow2 + `" templateFormat="qcow2"/></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, varsFd, varsQcow2),
+			want: `<domain><os><loader readonly='yes' type='pflash'>` + codeFd + `</loader>` +
+				`<nvram template='` + varsFd + `'/></os></domain>`,
+		},
+		{
+			name: "NVRAM path given as <source file=...> is honoured",
+			in: `<domain><os><loader readonly='yes' type='pflash'>` + codeFd + `</loader>` +
+				`<nvram type='file' template='` + varsQcow2 + `'><source file='` + nvramFile + `'/></nvram></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, nvramFile),
+		},
+		{
+			name: "escaped paths are decoded before checking them",
+			in: `<domain><os><loader readonly='yes' type='pflash'>/fw/a&amp;b/CODE.fd</loader>` +
+				`<nvram template='/fw/a&amp;b/VARS.fd'>/nv/x&amp;y_VARS.fd</nvram></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn("/fw/a&b/CODE.fd", "/fw/a&b/VARS.fd"),
+		},
+		{
+			name: "network-backed NVRAM is left to libvirt",
+			in: `<domain><os><loader readonly='yes' type='pflash'>` + codeFd + `</loader>` +
+				`<nvram type='network' template='` + varsQcow2 + `'><source protocol='iscsi' name='x'/></nvram></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, varsFd, varsQcow2),
+		},
+		{
+			name:    "BIOS domain is untouched",
+			in:      "<domain><os><type>hvm</type><boot dev='hd'/></os></domain>",
+			version: libvirt9_0,
+			probe:   existsIn(),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, changed, err := planUEFIStart(tt.in, tt.version, tt.probe)
+			if tt.wantErr != "" {
+				vmErr := requireUEFIUnavailable(t, err)
+				if !strings.Contains(vmErr.Message, tt.wantErr) || !strings.Contains(vmErr.Message, tt.wantMissing) {
+					t.Fatalf("message %q should mention %q and %q", vmErr.Message, tt.wantErr, tt.wantMissing)
+				}
+				if changed || got != tt.in {
+					t.Fatal("a refused start must not change the XML")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			want := tt.want
+			if want == "" {
+				want = tt.in
+			}
+			if changed != (tt.want != "") || got != want {
+				t.Fatalf("changed=%v\ngot:\n%s\nwant:\n%s", changed, got, want)
+			}
+			if err := xml.Unmarshal([]byte(got), new(struct{})); err != nil {
+				t.Fatalf("result is not well-formed XML: %v", err)
+			}
+		})
+	}
+}
+
+func TestExistingUEFIFirmwareXML(t *testing.T) {
+	got, err := existingUEFIFirmwareXML(storedDomainLibvirt9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "<loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE_4M.fd</loader>\n    " +
+		"<nvram template='/usr/share/OVMF/OVMF_VARS_4M.qcow2'>" + nvramFile + "</nvram>"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	bios, err := existingUEFIFirmwareXML("<domain><os><type>hvm</type></os></domain>")
+	if err != nil || bios != "" {
+		t.Fatalf("BIOS domain: got %q, %v", bios, err)
+	}
+}
+
+// Regenerating an existing UEFI VM (a settings change, or the automatic
+// switch to disk boot after install) keeps its own loader and NVRAM.
+func TestGenerateDomainXMLKeepsExistingFirmware(t *testing.T) {
+	existing, err := existingUEFIFirmwareXML(storedDomainLibvirt9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := &model.VM{
+		Name: "omarchy-450-test", UUID: "36fac1c9-0000-0000-0000-000000000000",
+		VCPU: 4, Memory: 8192, Disk: 64, DiskPath: "/tmp/disk.qcow2",
+		OSType: "Linux", Firmware: "uefi", NetworkMode: model.NetworkModeNAT, BootFromDisk: true,
+	}
+	got, err := generateDomainXML(vm, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, existing) {
+		t.Fatalf("regenerated XML lost the existing firmware:\n%s", got)
+	}
+	fw, err := parseDomainFirmware(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fw.loaderPath != codeFd || fw.nvramPath != nvramFile {
+		t.Fatalf("parsed loader=%q nvram=%q", fw.loaderPath, fw.nvramPath)
+	}
+}
+
+// TestProbeFileOnDisk exercises the real file checks.
+func TestProbeFileOnDisk(t *testing.T) {
 	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	if ok, _ := probeFile(filepath.Join(dir, "absent")); ok {
+		t.Error("absent file reported as present")
+	}
+	if ok, _ := probeFile(write("empty.fd", nil)); ok {
+		t.Error("empty file reported as usable")
+	}
+	if ok, format := probeFile(write("vars.fd", []byte("\x00\x00\x00\x00raw"))); !ok || format != NvramTemplateRaw {
+		t.Errorf("raw file: got %v %q", ok, format)
+	}
+	if ok, format := probeFile(write("vars.qcow2", []byte("QFI\xfb\x00\x00\x00\x03"))); !ok || format != NvramTemplateQcow2 {
+		t.Errorf("qcow2 file: got %v %q", ok, format)
+	}
+	if ok, format := probeFile(write("named.qcow2", []byte("not qcow2"))); !ok || format != NvramTemplateRaw {
+		t.Errorf("a .qcow2 name with raw content: got %v %q", ok, format)
+	}
+	sub := filepath.Join(dir, "dir.fd")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := probeFile(sub); ok {
+		t.Error("directory reported as a file")
+	}
+
 	old := ovmfDir
 	ovmfDir = dir
 	t.Cleanup(func() { ovmfDir = old })
-
-	touch := func(name string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if _, err := resolveUEFIFirmware(false, libvirt9_0, fileExists); err == nil {
-		t.Fatal("expected an error with an empty OVMF directory")
-	}
-
-	touch("OVMF_CODE_4M.fd")
-	touch("OVMF_VARS_4M.fd")
-	fw, err := resolveUEFIFirmware(false, libvirt9_0, fileExists)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if fw.NvramTemplate != filepath.Join(dir, "OVMF_VARS_4M.fd") || fw.TemplateFormat != NvramTemplateRaw {
-		t.Fatalf("unexpected firmware %+v", fw)
-	}
-
-	// A directory with the template's name is not a usable template.
-	if err := os.Mkdir(filepath.Join(dir, "OVMF_VARS_4M.qcow2"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	fw, err = resolveUEFIFirmware(false, libvirt10_10, fileExists)
-	if err != nil || fw.TemplateFormat != NvramTemplateRaw {
-		t.Fatalf("expected raw fallback, got %+v, %v", fw, err)
+	write("OVMF_CODE_4M.fd", []byte("code"))
+	write("OVMF_VARS_4M.fd", []byte("vars"))
+	fw, _, err := resolveUEFIFirmware(false, libvirt9_0, probeFile)
+	if err != nil || fw.NvramTemplate != filepath.Join(dir, "OVMF_VARS_4M.fd") {
+		t.Fatalf("got %+v, %v", fw, err)
 	}
 }

@@ -323,7 +323,7 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 	// Refuse UEFI up front when the host cannot boot it, instead of creating
 	// a VM that libvirt then fails to start.
 	if vm.Firmware == "uefi" {
-		if err := libvirt.CheckUEFIFirmware(vm.OSType); err != nil {
+		if err := checkUEFIFirmware(vm.OSType); err != nil {
 			logger.Error("Validation failed", zap.String("field", "firmware"), zap.String("value", vm.Firmware), zap.Error(err))
 			return nil, err
 		}
@@ -396,6 +396,9 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 		if cleanupErr := libvirt.DeleteDisk(diskPath); cleanupErr != nil {
 			logger.Error("Failed to cleanup disk after domain creation failed", zap.String("path", diskPath), zap.Error(cleanupErr))
 		}
+		if isUEFIUnavailable(err) {
+			return nil, err
+		}
 		return nil, common.NewVMError("DOMAIN_CREATION_FAILED", "failed to create domain", err)
 	}
 	logger.Info("Domain created successfully", zap.String("name", newVM.Name), zap.String("uuid", newVM.UUID))
@@ -416,6 +419,8 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 }
 
 func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
+	// Held until the new configuration is committed, so a start (or another
+	// update) never sees a half-applied change.
 	s.mu.Lock()
 
 	existingVM, ok := s.vms[id]
@@ -429,67 +434,70 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 		return nil, fmt.Errorf("VM settings can only be modified when VM is stopped")
 	}
 
-	// Check before changing anything, so a refused switch to UEFI leaves the
-	// VM as it was.
-	targetFirmware := existingVM.Firmware
-	if vm.Firmware != "" {
-		targetFirmware = vm.Firmware
-	}
-	if targetFirmware == "uefi" {
-		if err := libvirt.CheckUEFIFirmware(existingVM.OSType); err != nil {
+	// Work on a copy and commit it only once libvirt accepted it, so a
+	// refused or failed update leaves the VM exactly as it was.
+	updated := *existingVM
+	applyVMUpdate(&updated, vm)
+
+	// Only a switch to UEFI needs the host's firmware; a VM that is already
+	// UEFI keeps its own loader and NVRAM (checked when it starts).
+	if updated.Firmware == "uefi" && existingVM.Firmware != "uefi" {
+		if err := checkUEFIFirmware(updated.OSType); err != nil {
 			s.mu.Unlock()
-			logger.Error("Refusing UEFI firmware", zap.String("vmID", id), zap.Error(err))
+			logger.Error("Refusing to switch VM to UEFI", zap.String("vmID", id), zap.Error(err))
 			return nil, err
 		}
 	}
 
-	if vm.Name != "" {
-		existingVM.Name = vm.Name
-	}
-	if vm.VCPU > 0 {
-		existingVM.VCPU = vm.VCPU
-	}
-	if vm.Memory > 0 {
-		existingVM.Memory = vm.Memory
-	}
-	if vm.ISO != "" {
-		existingVM.ISO = vm.ISO
-	}
-	if vm.NetworkMode != "" {
-		existingVM.NetworkMode = vm.NetworkMode
-	}
-	if vm.NetworkInterface != "" {
-		existingVM.NetworkInterface = vm.NetworkInterface
-	}
-	if vm.Firmware != "" {
-		existingVM.Firmware = vm.Firmware
-	}
-	if vm.BootFromDisk {
-		existingVM.BootFromDisk = true
-		existingVM.ISO = ""
-	} else if !vm.BootFromDisk && vm.ISO != "" {
-		existingVM.BootFromDisk = false
-	}
-
-	s.mu.Unlock()
-
-	if err := libvirt.ReconfigureDomain(existingVM); err != nil {
+	if err := reconfigureDomain(&updated); err != nil {
+		s.mu.Unlock()
 		logger.Error("Failed to reconfigure domain", zap.String("vmID", id), zap.Error(err))
+		if isUEFIUnavailable(err) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("Failed to update domain configuration")
 	}
 
-	vmsCopy := make([]model.VM, 0, len(s.vms))
-	s.mu.Lock()
-	for _, v := range s.vms {
-		vmsCopy = append(vmsCopy, *v)
-	}
+	applyVMUpdate(existingVM, vm)
+	result := *existingVM
 	s.mu.Unlock()
 
-	if err := storage.SaveVMs(vmsCopy); err != nil {
+	if err := s.saveVMs(); err != nil {
 		return nil, err
 	}
 
-	return existingVM, nil
+	return &result, nil
+}
+
+// applyVMUpdate copies the fields an update request sets onto dst.
+func applyVMUpdate(dst *model.VM, vm *model.VM) {
+	if vm.Name != "" {
+		dst.Name = vm.Name
+	}
+	if vm.VCPU > 0 {
+		dst.VCPU = vm.VCPU
+	}
+	if vm.Memory > 0 {
+		dst.Memory = vm.Memory
+	}
+	if vm.ISO != "" {
+		dst.ISO = vm.ISO
+	}
+	if vm.NetworkMode != "" {
+		dst.NetworkMode = vm.NetworkMode
+	}
+	if vm.NetworkInterface != "" {
+		dst.NetworkInterface = vm.NetworkInterface
+	}
+	if vm.Firmware != "" {
+		dst.Firmware = vm.Firmware
+	}
+	if vm.BootFromDisk {
+		dst.BootFromDisk = true
+		dst.ISO = ""
+	} else if !vm.BootFromDisk && vm.ISO != "" {
+		dst.BootFromDisk = false
+	}
 }
 
 func (s *VMService) DeleteVM(id string) error {
@@ -539,14 +547,15 @@ func (s *VMService) StartVM(id string) error {
 	}
 
 	if vm.Firmware == "uefi" {
-		if err := libvirt.PrepareUEFIDomainForStart(vm.UUID, vm.OSType); err != nil {
+		if err := prepareUEFIDomainForStart(vm.UUID); err != nil {
+			name := vm.Name
 			s.mu.Unlock()
-			logger.Error("Refusing to start UEFI VM", zap.String("vmID", id), zap.String("name", vm.Name), zap.Error(err))
+			logger.Error("Refusing to start UEFI VM", zap.String("vmID", id), zap.String("name", name), zap.Error(err))
 			return err
 		}
 	}
 
-	if err := libvirt.StartDomainByUUID(vm.UUID); err != nil {
+	if err := startDomainByUUID(vm.UUID); err != nil {
 		s.mu.Unlock()
 		return err
 	}
@@ -607,10 +616,29 @@ func (s *VMService) RestartVM(id string) error {
 }
 
 func (s *VMService) RestartVMWithForce(id string, force bool) error {
+	// Find out before stopping whether a UEFI VM could start again, so a
+	// restart does not turn into a stop.
+	s.mu.Lock()
+	vm, ok := s.vms[id]
+	var uuid string
+	uefi := false
+	if ok {
+		uuid, uefi = vm.UUID, vm.Firmware == "uefi"
+	}
+	s.mu.Unlock()
+	if uefi {
+		if err := checkUEFIDomainStartable(uuid); err != nil && isUEFIUnavailable(err) {
+			return err
+		}
+	}
+
 	if err := s.StopVM(id); err != nil {
 		return fmt.Errorf("Failed to stop VM for restart")
 	}
 	if err := s.StartVM(id); err != nil {
+		if isUEFIUnavailable(err) {
+			return err
+		}
 		return fmt.Errorf("Failed to restart VM")
 	}
 	return nil
