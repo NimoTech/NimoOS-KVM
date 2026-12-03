@@ -1,9 +1,12 @@
 package libvirt
 
 import (
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,6 +152,14 @@ func TestResolveUEFIFirmware(t *testing.T) {
 			wantFormat:   NvramTemplateQcow2,
 		},
 		{
+			name:         "a truncated qcow2 template is not used",
+			version:      libvirt10_10,
+			probe:        probeMap{codeFd: "raw", varsFd: "raw", varsQcow2: formatInvalidQcow2}.probe,
+			wantLoader:   codeFd,
+			wantTemplate: varsFd,
+			wantFormat:   NvramTemplateRaw,
+		},
+		{
 			name:         "a .qcow2 file that is not qcow2 inside is not used",
 			version:      libvirt10_10,
 			probe:        probeMap{codeFd: "raw", varsFd: "raw", varsQcow2: "raw"}.probe,
@@ -244,6 +255,13 @@ func TestResolveUEFIFirmwareErrorMessages(t *testing.T) {
 		if !strings.Contains(vmErr.Message, want) {
 			t.Errorf("message %q should mention %q", vmErr.Message, want)
 		}
+	}
+
+	// A broken qcow2 file is reported as broken, not as a version problem.
+	_, _, err = resolveUEFIFirmware(false, libvirt11_0, probeMap{codeFd: "raw", varsQcow2: formatInvalidQcow2}.probe)
+	vmErr = requireUEFIUnavailable(t, err)
+	if !strings.Contains(vmErr.Message, "not a valid qcow2") || strings.Contains(vmErr.Message, "10.10.0") {
+		t.Errorf("unexpected message %q", vmErr.Message)
 	}
 }
 
@@ -372,15 +390,63 @@ func withNvram(newTag string) string {
 }
 
 func TestPlanUEFIStart(t *testing.T) {
+	ovmfLoader := `<loader readonly='yes' type='pflash'>` + codeFd + `</loader>`
 	tests := []struct {
 		name        string
 		in          string
 		version     uint32
 		probe       fileProbe
-		wantErr     string // substring; "" means no error
+		nvram       map[string]presence // overrides; otherwise present iff probe finds it
+		wantErr     string              // substring; "" means no error
 		wantMissing string
 		want        string // expected XML; "" means unchanged
 	}{
+		{
+			name:    "NVRAM file we cannot read still counts as there",
+			in:      storedDomainLibvirt9,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, varsFd, varsQcow2),
+			nvram:   map[string]presence{nvramFile: present},
+		},
+		{
+			name:    "NVRAM file whose existence cannot be told is left alone",
+			in:      storedDomainLibvirt9,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, varsFd, varsQcow2),
+			nvram:   map[string]presence{nvramFile: unknown},
+		},
+		{
+			name:    "no template with an ovmf loader gets the matching template",
+			in:      `<domain><os>` + ovmfLoader + `<nvram>` + nvramFile + `</nvram></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd, varsFd),
+			want:    `<domain><os>` + ovmfLoader + `<nvram template='` + varsFd + `'>` + nvramFile + `</nvram></os></domain>`,
+		},
+		{
+			name:    "no template with a custom loader is left to qemu.conf",
+			in:      `<domain><os><loader readonly='yes' type='pflash'>/opt/fw/CODE.fd</loader><nvram>` + nvramFile + `</nvram></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn("/opt/fw/CODE.fd"),
+		},
+		{
+			name:    "stateless loader needs no NVRAM",
+			in:      `<domain><os><loader readonly='yes' type='pflash' stateless='yes'>` + codeFd + `</loader><nvram template='` + varsQcow2 + `'/></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn(codeFd),
+		},
+		{
+			name:    "firmware autoselection is libvirt's business",
+			in:      `<domain><os firmware='efi'><type>hvm</type><firmware><feature enabled='yes' name='secure-boot'/></firmware></os></domain>`,
+			version: libvirt9_0,
+			probe:   existsIn(),
+		},
+		{
+			name:    "10.10: truncated qcow2 template is replaced",
+			in:      withNvram("<nvram template='" + varsQcow2 + "' templateFormat='qcow2' format='qcow2'>"),
+			version: libvirt10_10,
+			probe:   probeMap{codeFd: "raw", varsFd: "raw", varsQcow2: formatInvalidQcow2}.probe,
+			want:    withNvram("<nvram template='" + varsFd + "' templateFormat='raw' format='raw'>"),
+		},
 		{
 			name:    "9.0: qcow2 template is pointed at the .fd, path kept",
 			in:      storedDomainLibvirt9,
@@ -516,7 +582,16 @@ func TestPlanUEFIStart(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, changed, err := planUEFIStart(tt.in, tt.version, tt.probe)
+			nvramPresence := func(p string) presence {
+				if v, ok := tt.nvram[p]; ok {
+					return v
+				}
+				if ok, _ := tt.probe(p); ok {
+					return present
+				}
+				return absent
+			}
+			got, changed, err := planUEFIStart(tt.in, tt.version, tt.probe, nvramPresence)
 			if tt.wantErr != "" {
 				vmErr := requireUEFIUnavailable(t, err)
 				if !strings.Contains(vmErr.Message, tt.wantErr) || !strings.Contains(vmErr.Message, tt.wantMissing) {
@@ -544,49 +619,178 @@ func TestPlanUEFIStart(t *testing.T) {
 	}
 }
 
-func TestExistingUEFIFirmwareXML(t *testing.T) {
-	got, err := existingUEFIFirmwareXML(storedDomainLibvirt9)
+func TestExistingUEFIOSSection(t *testing.T) {
+	boot := "<boot dev='hd'/>\n    <boot dev='cdrom'/>"
+	got, err := existingUEFIOSSection(storedDomainLibvirt9, boot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "<loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE_4M.fd</loader>\n    " +
-		"<nvram template='/usr/share/OVMF/OVMF_VARS_4M.qcow2'>" + nvramFile + "</nvram>"
+	want := `<os>
+    <type arch='x86_64' machine='pc-q35-7.2'>hvm</type>
+    <loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE_4M.fd</loader>
+    <nvram template='/usr/share/OVMF/OVMF_VARS_4M.qcow2'>` + nvramFile + `</nvram>
+    <boot dev='hd'/>
+    <boot dev='cdrom'/>
+  </os>`
 	if got != want {
-		t.Fatalf("got %q, want %q", got, want)
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
 	}
 
-	bios, err := existingUEFIFirmwareXML("<domain><os><type>hvm</type></os></domain>")
+	auto := `<domain><os firmware='efi'>
+    <type arch='x86_64' machine='q35'>hvm</type>
+    <firmware><feature enabled='yes' name='secure-boot'/></firmware>
+    <loader secure='yes'/>
+    <varstore template='/x/VARS.fd'/>
+    <boot dev='cdrom'/>
+  </os></domain>`
+	got, err = existingUEFIOSSection(auto, "<boot dev='hd'/>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, keep := range []string{"<os firmware='efi'>", "<feature enabled='yes' name='secure-boot'/>", "<loader secure='yes'/>", "<varstore template='/x/VARS.fd'/>", "<boot dev='hd'/>"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("lost %q:\n%s", keep, got)
+		}
+	}
+	if strings.Contains(got, "cdrom") {
+		t.Errorf("old boot order kept:\n%s", got)
+	}
+
+	bios, err := existingUEFIOSSection("<domain><os><type>hvm</type><boot dev='hd'/></os></domain>", boot)
 	if err != nil || bios != "" {
 		t.Fatalf("BIOS domain: got %q, %v", bios, err)
 	}
 }
 
 // Regenerating an existing UEFI VM (a settings change, or the automatic
-// switch to disk boot after install) keeps its own loader and NVRAM.
+// switch to disk boot after install) keeps its own firmware and NVRAM.
 func TestGenerateDomainXMLKeepsExistingFirmware(t *testing.T) {
-	existing, err := existingUEFIFirmwareXML(storedDomainLibvirt9)
-	if err != nil {
-		t.Fatal(err)
-	}
 	vm := &model.VM{
 		Name: "omarchy-450-test", UUID: "36fac1c9-0000-0000-0000-000000000000",
 		VCPU: 4, Memory: 8192, Disk: 64, DiskPath: "/tmp/disk.qcow2",
 		OSType: "Linux", Firmware: "uefi", NetworkMode: model.NetworkModeNAT, BootFromDisk: true,
 	}
-	got, err := generateDomainXML(vm, existing)
+	got, err := generateDomainXML(vm, storedDomainLibvirt9)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !strings.Contains(got, existing) {
-		t.Fatalf("regenerated XML lost the existing firmware:\n%s", got)
 	}
 	fw, err := parseDomainFirmware(got)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fw.loaderPath != codeFd || fw.nvramPath != nvramFile {
-		t.Fatalf("parsed loader=%q nvram=%q", fw.loaderPath, fw.nvramPath)
+	template, _ := attr(fw.nvramAttrs, "template")
+	if fw.loaderPath != codeFd || fw.nvramPath != nvramFile || template != varsQcow2 {
+		t.Fatalf("parsed loader=%q nvram=%q template=%q:\n%s", fw.loaderPath, fw.nvramPath, template, got)
 	}
+	if len(fw.boots) != 2 || !strings.Contains(got, "<boot dev='hd'/>\n    <boot dev='cdrom'/>") {
+		t.Fatalf("boot order not switched to disk:\n%s", got)
+	}
+}
+
+type fakeDomain struct {
+	name    string
+	xml     string
+	failOn  map[string]int // operation -> fail from this call number (1-based)
+	calls   map[string]int
+	defined []string
+	renames []string
+}
+
+func newFakeDomain() *fakeDomain {
+	return &fakeDomain{name: "old", xml: "<domain>old</domain>", failOn: map[string]int{}, calls: map[string]int{}}
+}
+
+func (f *fakeDomain) fail(op string) error {
+	f.calls[op]++
+	if n, ok := f.failOn[op]; ok && f.calls[op] >= n {
+		return errors.New(op + " failed")
+	}
+	return nil
+}
+func (f *fakeDomain) Name() (string, error)        { return f.name, nil }
+func (f *fakeDomain) InactiveXML() (string, error) { return f.xml, nil }
+func (f *fakeDomain) Define(x string) error {
+	if err := f.fail("define"); err != nil {
+		return err
+	}
+	f.defined = append(f.defined, x)
+	f.xml = x
+	return nil
+}
+func (f *fakeDomain) Rename(n string) error {
+	if err := f.fail("rename"); err != nil {
+		return err
+	}
+	f.renames = append(f.renames, n)
+	f.name = n
+	return nil
+}
+
+func generateFake(vm *model.VM, current string) (string, error) {
+	return "<domain>" + vm.Name + " vcpu=" + fmt.Sprint(vm.VCPU) + "</domain>", nil
+}
+
+func TestReconfigure(t *testing.T) {
+	vm := &model.VM{Name: "new", VCPU: 4}
+
+	t.Run("success renames and can be rolled back", func(t *testing.T) {
+		d := newFakeDomain()
+		rollback, err := reconfigure(d, vm, generateFake)
+		if err != nil || d.name != "new" || d.xml != "<domain>old vcpu=4</domain>" {
+			t.Fatalf("err=%v name=%q xml=%q", err, d.name, d.xml)
+		}
+		if err := rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if d.name != "old" || d.xml != "<domain>old</domain>" {
+			t.Fatalf("rollback left name=%q xml=%q", d.name, d.xml)
+		}
+	})
+
+	t.Run("define failure changes nothing", func(t *testing.T) {
+		d := newFakeDomain()
+		d.failOn["define"] = 1
+		if _, err := reconfigure(d, vm, generateFake); err == nil {
+			t.Fatal("expected an error")
+		}
+		if d.name != "old" || d.xml != "<domain>old</domain>" || len(d.renames) != 0 {
+			t.Fatalf("domain changed: %+v", d)
+		}
+	})
+
+	t.Run("rename failure restores the previous definition", func(t *testing.T) {
+		d := newFakeDomain()
+		d.failOn["rename"] = 1
+		_, err := reconfigure(d, vm, generateFake)
+		var partial *PartialReconfigureError
+		if err == nil || errors.As(err, &partial) {
+			t.Fatalf("expected a plain error, got %v", err)
+		}
+		if d.name != "old" || d.xml != "<domain>old</domain>" {
+			t.Fatalf("not restored: name=%q xml=%q", d.name, d.xml)
+		}
+	})
+
+	t.Run("rename and restore both failing is reported as partial", func(t *testing.T) {
+		d := newFakeDomain()
+		d.failOn["rename"] = 1
+		d.failOn["define"] = 2
+		_, err := reconfigure(d, vm, generateFake)
+		var partial *PartialReconfigureError
+		if !errors.As(err, &partial) {
+			t.Fatalf("expected *PartialReconfigureError, got %v", err)
+		}
+		if d.name != "old" || d.xml != "<domain>old vcpu=4</domain>" {
+			t.Fatalf("unexpected state name=%q xml=%q", d.name, d.xml)
+		}
+	})
+
+	t.Run("no rename when the name is unchanged", func(t *testing.T) {
+		d := newFakeDomain()
+		if _, err := reconfigure(d, &model.VM{Name: "old", VCPU: 2}, generateFake); err != nil || len(d.renames) != 0 {
+			t.Fatalf("err=%v renames=%v", err, d.renames)
+		}
+	})
 }
 
 // TestProbeFileOnDisk exercises the real file checks.
@@ -610,8 +814,17 @@ func TestProbeFileOnDisk(t *testing.T) {
 	if ok, format := probeFile(write("vars.fd", []byte("\x00\x00\x00\x00raw"))); !ok || format != NvramTemplateRaw {
 		t.Errorf("raw file: got %v %q", ok, format)
 	}
-	if ok, format := probeFile(write("vars.qcow2", []byte("QFI\xfb\x00\x00\x00\x03"))); !ok || format != NvramTemplateQcow2 {
+	if ok, format := probeFile(write("vars.qcow2", qcow2Image(3, 16, 3*65536))); !ok || format != NvramTemplateQcow2 {
 		t.Errorf("qcow2 file: got %v %q", ok, format)
+	}
+	if ok, format := probeFile(write("magic-only.qcow2", []byte("QFI\xfb"))); !ok || format != formatInvalidQcow2 {
+		t.Errorf("magic only: got %v %q", ok, format)
+	}
+	if ok, format := probeFile(write("truncated.qcow2", qcow2Image(3, 16, 4096))); !ok || format != formatInvalidQcow2 {
+		t.Errorf("truncated qcow2: got %v %q", ok, format)
+	}
+	if ok, format := probeFile(write("badversion.qcow2", qcow2Image(9, 16, 3*65536))); !ok || format != formatInvalidQcow2 {
+		t.Errorf("bad version: got %v %q", ok, format)
 	}
 	if ok, format := probeFile(write("named.qcow2", []byte("not qcow2"))); !ok || format != NvramTemplateRaw {
 		t.Errorf("a .qcow2 name with raw content: got %v %q", ok, format)
@@ -632,5 +845,45 @@ func TestProbeFileOnDisk(t *testing.T) {
 	fw, _, err := resolveUEFIFirmware(false, libvirt9_0, probeFile)
 	if err != nil || fw.NvramTemplate != filepath.Join(dir, "OVMF_VARS_4M.fd") {
 		t.Fatalf("got %+v, %v", fw, err)
+	}
+}
+
+// qcow2Image returns size bytes starting with a qcow2 header of the given
+// version and cluster bits.
+func qcow2Image(version, clusterBits uint32, size int) []byte {
+	b := make([]byte, size)
+	copy(b, qcow2Magic)
+	binary.BigEndian.PutUint32(b[4:8], version)
+	binary.BigEndian.PutUint32(b[20:24], clusterBits)
+	return b
+}
+
+func TestConvertToQcow2(t *testing.T) {
+	if _, err := exec.LookPath("qemu-img"); err != nil {
+		t.Skip("qemu-img not installed")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "VARS.fd")
+	if err := os.WriteFile(src, make([]byte, 540672), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "VARS.qcow2")
+	if err := convertToQcow2(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if ok, format := probeFile(dst); !ok || format != NvramTemplateQcow2 {
+		t.Fatalf("converted file: %v %q", ok, format)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Fatalf("temporary files left behind: %v", entries)
+	}
+
+	if err := convertToQcow2(filepath.Join(dir, "absent.fd"), filepath.Join(dir, "x.qcow2")); err == nil {
+		t.Fatal("expected an error for a missing source")
+	}
+	entries, _ = os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Fatalf("failed conversion left files behind: %v", entries)
 	}
 }

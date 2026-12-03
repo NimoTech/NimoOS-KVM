@@ -21,8 +21,8 @@ import (
 
 // Defines values for CreateVMRequestFirmware.
 const (
-	Bios CreateVMRequestFirmware = "bios"
-	Uefi CreateVMRequestFirmware = "uefi"
+	CreateVMRequestFirmwareBios CreateVMRequestFirmware = "bios"
+	CreateVMRequestFirmwareUefi CreateVMRequestFirmware = "uefi"
 )
 
 // Defines values for ISOCategory.
@@ -50,6 +50,12 @@ const (
 const (
 	Qcow2 UEFIStatusNvramTemplateFormat = "qcow2"
 	Raw   UEFIStatusNvramTemplateFormat = "raw"
+)
+
+// Defines values for UpdateVMRequestFirmware.
+const (
+	UpdateVMRequestFirmwareBios UpdateVMRequestFirmware = "bios"
+	UpdateVMRequestFirmwareUefi UpdateVMRequestFirmware = "uefi"
 )
 
 // Defines values for VMState.
@@ -162,7 +168,7 @@ type Settings struct {
 	// StoragePath Storage path for VM files
 	StoragePath *string `json:"storagePath,omitempty"`
 
-	// Uefi Whether this host can boot UEFI VMs. When available is false the UI should grey out the UEFI firmware option and show reason; creating, switching to or starting a UEFI VM is refused with code UEFI_FIRMWARE_UNAVAILABLE.
+	// Uefi Whether UEFI can be offered for new VMs on this host. When available is false the UI should grey out the UEFI firmware option and show reason; creating a UEFI VM or switching a VM to UEFI is refused with code UEFI_FIRMWARE_UNAVAILABLE. Existing UEFI VMs are judged by their own firmware files when they start, so they may still start.
 	Uefi *UEFIStatus `json:"uefi,omitempty"`
 
 	// UefiAvailable Whether UEFI firmware can be offered for new Linux VMs on this host
@@ -193,7 +199,7 @@ type Snapshot struct {
 // SnapshotState Snapshot state
 type SnapshotState string
 
-// UEFIStatus Whether this host can boot UEFI VMs. When available is false the UI should grey out the UEFI firmware option and show reason; creating, switching to or starting a UEFI VM is refused with code UEFI_FIRMWARE_UNAVAILABLE.
+// UEFIStatus Whether UEFI can be offered for new VMs on this host. When available is false the UI should grey out the UEFI firmware option and show reason; creating a UEFI VM or switching a VM to UEFI is refused with code UEFI_FIRMWARE_UNAVAILABLE. Existing UEFI VMs are judged by their own firmware files when they start, so they may still start.
 type UEFIStatus struct {
 	// Available UEFI is usable for Linux guests
 	Available *bool `json:"available,omitempty"`
@@ -219,6 +225,25 @@ type UEFIStatus struct {
 
 // UEFIStatusNvramTemplateFormat NVRAM template format new UEFI VMs get (qcow2 needs libvirt 10.10.0 or later)
 type UEFIStatusNvramTemplateFormat string
+
+// UpdateVMRequest Partial update; omitted or zero fields keep their current value. The VM must be stopped.
+type UpdateVMRequest struct {
+	BootFromDisk *bool `json:"bootFromDisk,omitempty"`
+
+	// Firmware Omit to keep the current firmware. Switching to uefi is refused with code UEFI_FIRMWARE_UNAVAILABLE (HTTP 400) when the host has no usable UEFI firmware.
+	Firmware *UpdateVMRequestFirmware `json:"firmware,omitempty"`
+	Iso      *string                  `json:"iso,omitempty"`
+	Memory   *int                     `json:"memory,omitempty"`
+
+	// Name New VM name (must not contain '/')
+	Name             *string `json:"name,omitempty"`
+	NetworkInterface *string `json:"networkInterface,omitempty"`
+	NetworkMode      *string `json:"networkMode,omitempty"`
+	Vcpu             *int    `json:"vcpu,omitempty"`
+}
+
+// UpdateVMRequestFirmware Omit to keep the current firmware. Switching to uefi is refused with code UEFI_FIRMWARE_UNAVAILABLE (HTTP 400) when the host has no usable UEFI firmware.
+type UpdateVMRequestFirmware string
 
 // VM defines model for VM.
 type VM struct {
@@ -280,7 +305,7 @@ type PostSettingsJSONRequestBody = SaveSettingsRequest
 type PostVmsJSONRequestBody = CreateVMRequest
 
 // PutVmsIdJSONRequestBody defines body for PutVmsId for application/json ContentType.
-type PutVmsIdJSONRequestBody = CreateVMRequest
+type PutVmsIdJSONRequestBody = UpdateVMRequest
 
 // PostVmsIdSnapshotsJSONRequestBody defines body for PostVmsIdSnapshots for application/json ContentType.
 type PostVmsIdSnapshotsJSONRequestBody = CreateSnapshotRequest
@@ -642,45 +667,48 @@ func RegisterHandlersWithBaseURL(router EchoRouter, si ServerInterface, baseURL 
 // Base64 encoded, gzipped, json marshaled Swagger object
 var swaggerSpec = []string{
 
-	"H4sIAAAAAAAC/+xaXW/buNL+KwO+70UCqLbTdg/OSa+cNtk1tkqKuFEviqCgrbHNjUSqJGU3J8h/P+CH",
-	"ZNmmHaVpumm3N20skUPOzDMzz5C6IWORF4Ij14oc3hA1nmFO7Z+vJVKNQ04LNRP6HD+XqLR5UUhRoNQM",
-	"7bAU1ViyQjPBN36SajY0H0dEXxdIDonSkvEpuY0IpznumG1fb0y7jYjEzyWTmJLDj07GZT1KjP7CsTbC",
-	"nSJJvF0Fpq7M/znjLC9zcvjvWgrjGqcojZgJk/mCSr/PCS0zTQ7JiAlForWNJzFUoztQ4oQBUyBxUipM",
-	"YcH0DMYiRbg4Phl8Ohmcxx/658efLk77SX/wtn/09hj2/nj//h287PX2YTFDDnqGMBNKw4wq4AJKRUeZ",
-	"E1Cv9AoUIgxRa8anqmOW7c8py8zIDokIcqPax2rH5n3DXEtfMCU2XTEYngHL6RRh8CbkwBxzIa9XjPj8",
-	"t3+FzBh2dRJvcXJE5uOitILpFyf4xfNoucrB5hohXHgx9UYj53SnbQg0x1IKeY6qEFzhJmSM/wKA1dYt",
-	"aOZaF0e1+yQaDAiOsIedaWe77/fD5lWKTu2K+IXmRWZef9wq43IVGbAn5vlk32yACw2MK02zDFMQZmtM",
-	"WWi9gvFMCIVwNDgbRiBkNc6CzwiAgo6vDAQoT0HLa6BTyjjs5UwpxqeH0C2V7KoZldg9S+IT+8+n12dv",
-	"jj+9jDuTNAoPSPrnQzcgqLoqx2NUakX1Cc0U1mNHQmRIuXX8hh8Hw7OA96jGqcdrFRYZ4+UXEpEF46lY",
-	"mAgZqTQcIGk4PkrOPpfbAiQM+7PhVtgXVM82J5ywDMG+Ck2RYiq9rVanvRELngmaQjUE9nrPDnq9hsUb",
-	"IarYf3HL0vZVyEua6lI17Umr3GNizS9vBi9/YUoiMqEsw7Cd5yhVsKqcDaF6FyoKGxiowvjsz0Dup5qa",
-	"/zcmhXCnZdkSdkM6xyoVb607tNRCaSp1YwO11KgqMnGdWjc95YckPkVuDkBuXJCcvg4vwVEvhLw6kix1",
-	"2SXgWCHpFN95NLawdqX2HfquurRfavHMvoMkNnkSRkJoErUxyxrU3WtwiR4Yh/goiPI124WlzF+/u4Cx",
-	"KLkOylgx76qEY/sKktPXMBZciQyD2mx4ILwPPwxGblx0p6PWC5N9aTMHTIQEy1AyVCFJlhkc3pD/lzgh",
-	"h+T/ukuK2PX8sGvqy9DFvJ9Rc43N1T/M0FTAtaI0phxGCGIyQYmp3RXHBbw1ebgCQV2dSMuw84wxkPIt",
-	"CUz7AexZfsjMasym4omQOTXcLqUan/mHG1b6Jrw3VErquV9RT+5gzC5P75rn3i/JIh1rNjcPGPd/BjN1",
-	"PkiDnC6095DfGnDaip4aCw45QmgHqCRWHfhgaFZdcgzTsRzBcpeLAaiZKLMUphKvQZTaPV5Bo7DLWWqj",
-	"ZmIBEqkS/BVY3DA+jUAtmB7PGJ+CFoYe2WxlftJqH/dk+YaUryXI7TFkl2CqYv4mWlykTE1tUcHcEiap",
-	"27uORdiIIRxlbDRnUifbSvQfxk9+UFWsI7DM9z+dXqcXJLmOR57YvBSgH95TNm+BnlEN5qefZSCqMVfB",
-	"IuYfUCnptQ2euaT5e8yLjGo88eG+vuBpct6PQftR4LKCTVEV7GCKGvY+j8XiOXDEVNUaH/Q6B71Oz8DE",
-	"TJb7jZCSdEEiYmcFg8khLxQH11CjgDfp1YYIz2H7d8DJYnSI41IiHJl42jOEHDq5ckbeXwPcByd2O+RC",
-	"oZ3EX0sEdpGAlXTeMmH7Ln+twDJ1ZVmtYQq/b2EKTF2F66qdPdnFyVk4Me7M7UyJQfqQHnx1nmNKtZJb",
-	"6NC9+3JPSQKBs8JVts4XKsjs7bj2lSuJN2qWLDl3GUFpURS2zSioycpmkOnNg3FXFul9IVWWIfdWSeDi",
-	"IuyneZBxnpb5CCWIieWcigTPNdaiyzxifBI4r/kzicFsoqQZ5NSULYSccjrFHLmG/ruBWYBpe5BwynJx",
-	"NgQzx72oOy8yP7CuKpDTgpFD8qLT67wgrju1/usy5Rw5RWs4E+aWTRkEk99RD5Q9bpK+B7Njn/d67hCF",
-	"a+R2Gi2KjI3txO5fPv05rrm9Zavz/S6iavr/jQoQtuQaJfL9363tBfOcmtAyCoGJw4w5TkpNn/PRhmZc",
-	"m5dcmknWMt2q2bVqCBWw0TuhrJGqHp244ytU+kik1w+w07ZzinakbPUYzXS+tw/04i43NVr01r6oDzWM",
-	"j9v44oalt84kGbpcsuqJN/a58cXA5QxJc9QojdgbwsxOfJp3ydJYeN1IUUPhdRtfPjUDWn3bmE81evpt",
-	"gV73/Y8S7Lt0r1d+YGCbBKiWWlQWqcVf3kY7YnhF/6+L351KBk6UfoAgNdtuYVgDsnm+E19J/nfWkSQO",
-	"NRJaaJqFTt4eBsQkXi8wSbwalLuAWBnq22Nw/SbtEfB3/+h3nmkc1z7IFxF5+Q0jZvUWKbDuEU3Be8q3",
-	"x64zo6p6jCmM/InFXTeAsLf7wGHfqPfb91RvwDVKTjN3JbaGdIcm21En8Q6s+9zQsnwn+c9bvZ+S9zx5",
-	"2Om5aFcyf5pe+rr8c+8U8/L7efFUaJiIkqfhQjO69g3B9kpThgpN+cg+/AdVr6dcoIbNU+9GbXKn3CMc",
-	"09Ifs/9k1enCHgdBg7nCXhJDXioNIwR/tLTfsm51JdYHnjuZ2yA99yN/1hL2XeH7vrroSWIYU87dFZfU",
-	"NXKZVkuEMlVdJ8BEirxx5fRjYddDqD2t6ip/AXhXBzZIh/XIH6Z6t2rw6qvjb3xaaBJIw2R171vduN6n",
-	"rfse1n+surv+IWmr6nvw2CdHtdPbONkpkv6dTWK4haoAdie+wjHfvan+/NS+xaqRWP3xOFwwCgpp7PdH",
-	"LIBPgP379u2bIseSHOG+kG6bx5boOfeTf4HoybGoRgIKk+CngmqPoa+FdUuGPvzFz3/x84fw8+F92bkW",
-	"RStciuKfcG9p9LzDemY8ynllg1Jm5JB05wfdq3lOjEJ+5sbnJP6biXjzm4na6GppyNV1TZ3Z9snOHYLW",
-	"bl03JTWv0BrClhKWl6BR6BuZKvvdsY9Qlry9vP1fAAAA//8TUDHZJzYAAA==",
+	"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",
 }
 
 // GetSwagger returns the content of the embedded swagger specification file

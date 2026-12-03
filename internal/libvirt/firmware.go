@@ -2,6 +2,7 @@ package libvirt
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/NimoTech/NimoOS-Common/utils/logger"
 	"github.com/NimoTech/NimoOS-KVM/common"
+	"github.com/NimoTech/NimoOS-KVM/config"
 	"github.com/libvirt/libvirt-go"
 	"go.uber.org/zap"
 )
@@ -38,6 +40,10 @@ const libvirtTemplateFormatVersion uint32 = 10010000
 const (
 	NvramTemplateRaw   = "raw"
 	NvramTemplateQcow2 = "qcow2"
+	// formatInvalidQcow2 is what probeFile reports for a file that starts
+	// like a qcow2 image but is not a complete one (for example a conversion
+	// that was interrupted). It is never usable.
+	formatInvalidQcow2 = "invalid-qcow2"
 )
 
 // UEFIFirmwareUnavailableCode is the stable error code returned when a VM asks
@@ -51,8 +57,8 @@ type UEFIFirmware struct {
 	TemplateFormat string // NvramTemplateRaw or NvramTemplateQcow2
 }
 
-// UEFIStatus describes whether UEFI can be offered on this host. It is
-// returned as-is by GET /v1/kvm/settings under "uefi".
+// UEFIStatus describes whether UEFI can be offered for new VMs on this host.
+// It is returned as-is by GET /v1/kvm/settings under "uefi".
 type UEFIStatus struct {
 	Available bool `json:"available"`
 	// WindowsAvailable reports the Secure Boot (.ms) variant used for
@@ -68,15 +74,42 @@ type UEFIStatus struct {
 	NvramTemplateFormat string `json:"nvramTemplateFormat,omitempty"`
 }
 
-// fileProbe reports whether path is a usable (regular, non-empty) file and,
-// if so, its image format: NvramTemplateQcow2 or NvramTemplateRaw. Tests
+// fileProbe reports whether path is a usable (regular, non-empty, readable)
+// file and, if so, its image format: NvramTemplateQcow2, NvramTemplateRaw or
+// formatInvalidQcow2. It is used for firmware images and templates. Tests
 // replace it with a map.
 type fileProbe func(path string) (exists bool, format string)
+
+// presence is what we know about a VM's private NVRAM file.
+type presence int
+
+const (
+	absent  presence = iota // confirmed not there: libvirt will create it
+	present                 // there (possibly unreadable by us): libvirt reuses it
+	unknown                 // cannot tell: change nothing
+)
+
+// pathPresence tells whether a VM's NVRAM file exists, the way libvirt does
+// (existence only: libvirt reuses even an empty or unreadable file).
+type pathPresence func(path string) presence
+
+func statPresence(path string) presence {
+	_, err := os.Stat(path)
+	switch {
+	case err == nil:
+		return present
+	case errors.Is(err, os.ErrNotExist):
+		return absent
+	default:
+		return unknown
+	}
+}
 
 var qcow2Magic = []byte{'Q', 'F', 'I', 0xfb}
 
 // probeFile is the real fileProbe. It goes by content, not file name: libvirt
-// does not infer a template's format from its extension either.
+// does not infer a template's format from its extension either. A qcow2 file
+// must have a sane header and at least the clusters every qcow2 image has.
 func probeFile(path string) (bool, string) {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
@@ -87,11 +120,22 @@ func probeFile(path string) (bool, string) {
 		return false, ""
 	}
 	defer f.Close()
-	head := make([]byte, len(qcow2Magic))
-	if _, err := io.ReadFull(f, head); err == nil && bytes.Equal(head, qcow2Magic) {
-		return true, NvramTemplateQcow2
+
+	header := make([]byte, 24)
+	n, _ := io.ReadFull(f, header)
+	if n < len(qcow2Magic) || !bytes.Equal(header[:len(qcow2Magic)], qcow2Magic) {
+		return true, NvramTemplateRaw
 	}
-	return true, NvramTemplateRaw
+	if n < len(header) {
+		return true, formatInvalidQcow2
+	}
+	version := binary.BigEndian.Uint32(header[4:8])
+	clusterBits := binary.BigEndian.Uint32(header[20:24])
+	if (version != 2 && version != 3) || clusterBits < 9 || clusterBits > 21 ||
+		info.Size() < 2*(int64(1)<<clusterBits) {
+		return true, formatInvalidQcow2
+	}
+	return true, NvramTemplateQcow2
 }
 
 type ovmfFiles struct {
@@ -154,8 +198,8 @@ func templateUsable(format string, libvirtVersion uint32) bool {
 // nothing; probe decides which files are present and what they contain.
 //
 //   - no OVMF_CODE image: UEFI is unavailable.
-//   - libvirt >= 10.10 and a qcow2 VARS template: use it (qcow2 NVRAM keeps
-//     internal snapshots possible).
+//   - libvirt >= 10.10 and a valid qcow2 VARS template: use it (qcow2 NVRAM
+//     keeps internal snapshots possible).
 //   - otherwise a raw VARS template: use it; every libvirt version can.
 //   - otherwise: unavailable.
 //
@@ -178,9 +222,14 @@ func resolveUEFIFirmware(secureBoot bool, libvirtVersion uint32, probe fileProbe
 	}
 	if len(missing) > 0 {
 		reason := uefiNotInstalledReason
-		if codeOK && qcow2Exists && !qcow2OK {
+		switch {
+		case !codeOK || !qcow2Exists:
+		case qcow2Format == NvramTemplateQcow2:
 			reason = fmt.Sprintf("UEFI NVRAM template %s is qcow2, which libvirt %s cannot use (needs 10.10.0 or later); choose BIOS, or reinstall the ovmf package to restore %s",
 				files.varsQcow2, versionOrUnknown(libvirtVersion), files.varsRaw)
+		default:
+			reason = fmt.Sprintf("UEFI NVRAM template %s is not a valid qcow2 image; choose BIOS, or reinstall the ovmf package to restore %s",
+				files.varsQcow2, files.varsRaw)
 		}
 		return nil, missing, uefiUnavailable(reason, missing)
 	}
@@ -196,6 +245,13 @@ func resolveUEFIFirmware(secureBoot bool, libvirtVersion uint32, probe fileProbe
 
 func isWindowsOS(osType string) bool {
 	return strings.Contains(strings.ToLower(osType), "windows")
+}
+
+// isLocalLibvirt reports whether the service talks to the libvirt daemon on
+// this machine, so that checking firmware files here says something about
+// what libvirt will see.
+func isLocalLibvirt() bool {
+	return strings.HasPrefix(config.LibvirtURI, "qemu:///") || config.LibvirtURI == ""
 }
 
 // hostLibvirtVersion returns the libvirt version, or 0 if libvirt cannot be
@@ -254,7 +310,7 @@ func uefiStatus(libvirtVersion uint32, probe fileProbe) UEFIStatus {
 	return status
 }
 
-// GetUEFIStatus reports whether UEFI can be offered on this host.
+// GetUEFIStatus reports whether UEFI can be offered for new VMs on this host.
 func GetUEFIStatus() UEFIStatus {
 	return uefiStatus(hostLibvirtVersion(), probeFile)
 }
@@ -296,26 +352,30 @@ func EnsureQcow2NvramTemplates() {
 		zap.String("libvirtVersion", status.LibvirtVersion))
 }
 
-// convertToQcow2 writes dst through a temporary file in the same directory
-// and renames it into place only after qemu-img succeeded, so a failed or
-// interrupted conversion never leaves a half-written template behind.
+// convertToQcow2 writes dst through a uniquely named temporary file in the
+// same directory and renames it into place only after qemu-img succeeded and
+// the result checks out, so a failed, interrupted or concurrent conversion
+// never publishes a half-written template.
 func convertToQcow2(src, dst string) error {
-	tmp := dst + ".tmp"
-	_ = os.Remove(tmp)
+	tmpFile, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := tmpFile.Name()
+	tmpFile.Close()
+	defer os.Remove(tmp) // no-op once renamed
+
 	cmd := exec.Command("qemu-img", "convert", "-f", "raw", "-O", "qcow2", src, tmp)
 	if output, err := cmd.CombinedOutput(); err != nil {
-		_ = os.Remove(tmp)
 		return fmt.Errorf("qemu-img convert %s failed: %s: %w", src, strings.TrimSpace(string(output)), err)
 	}
 	if ok, format := probeFile(tmp); !ok || format != NvramTemplateQcow2 {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("qemu-img convert %s produced no qcow2 image", src)
+		return fmt.Errorf("qemu-img convert %s produced no valid qcow2 image", src)
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
+	if err := os.Chmod(tmp, 0o644); err != nil {
 		return err
 	}
-	return nil
+	return os.Rename(tmp, dst)
 }
 
 // nvramFormatAttrs returns the format attributes to write for a template:
@@ -351,8 +411,8 @@ func renderStartTag(name string, attrs []xml.Attr, selfClosing bool) string {
 	return b.String()
 }
 
-// buildOSSectionWithFirmware renders the <os> element of a UEFI domain around
-// the given <loader> and <nvram> XML.
+// buildOSSectionWithFirmware renders the <os> element of a new UEFI domain
+// around the given <loader> and <nvram> XML.
 func buildOSSectionWithFirmware(machineType, firmwareXML, bootOrder string) string {
 	return fmt.Sprintf(`<os>
     <type arch='x86_64' machine='%s'>hvm</type>
@@ -380,20 +440,28 @@ func NewUEFIFirmwareXML(osType string) (string, error) {
 	return buildUEFIFirmwareXML(fw, version), nil
 }
 
+type span struct{ start, end int }
+
 // domainFirmware is what parseDomainFirmware finds under /domain/os. Offsets
 // are byte offsets into the parsed XML.
 type domainFirmware struct {
-	hasLoader              bool
-	loaderPath             string
-	loaderStart, loaderEnd int // the whole <loader> element
+	os         span   // the whole <os> element
+	osFirmware string // <os firmware='...'> (libvirt firmware autoselection)
+	boots      []span // each /domain/os/boot element
+	osCloseTag int    // offset of </os>
 
-	hasNvram                   bool
-	nvramStart, nvramEnd       int // the whole <nvram> element
-	nvramTagStart, nvramTagEnd int // its start tag
-	nvramSelfClosing           bool
-	nvramAttrs                 []xml.Attr
-	nvramType                  string // "", "file", "network", ...
-	nvramPath                  string // text content, or <source file=...>
+	hasLoader       bool
+	loaderPath      string
+	loaderStateless bool
+	loader          span // the whole <loader> element
+
+	hasNvram         bool
+	nvram            span // the whole <nvram> element
+	nvramTag         span // its start tag
+	nvramSelfClosing bool
+	nvramAttrs       []xml.Attr
+	nvramType        string // "", "file", "network", ...
+	nvramPath        string // text content, or <source file=...>
 }
 
 func attr(attrs []xml.Attr, name string) (string, bool) {
@@ -405,9 +473,16 @@ func attr(attrs []xml.Attr, name string) (string, bool) {
 	return "", false
 }
 
-// parseDomainFirmware locates /domain/os/loader and /domain/os/nvram with an
-// XML tokenizer, so same-named elements elsewhere (for example under
-// <metadata>) are never mistaken for them, and values come back unescaped.
+// isUEFI reports whether the domain is defined with UEFI firmware, either
+// explicitly (a loader) or through libvirt's firmware autoselection.
+func (fw *domainFirmware) isUEFI() bool {
+	return fw.hasLoader || fw.osFirmware == "efi"
+}
+
+// parseDomainFirmware locates /domain/os and its loader, nvram and boot
+// children with an XML tokenizer, so same-named elements elsewhere (for
+// example under <metadata>) are never mistaken for them, and values come back
+// unescaped.
 func parseDomainFirmware(domainXML string) (*domainFirmware, error) {
 	d := xml.NewDecoder(strings.NewReader(domainXML))
 	fw := &domainFirmware{}
@@ -429,13 +504,21 @@ func parseDomainFirmware(domainXML string) (*domainFirmware, error) {
 		case xml.StartElement:
 			stack = append(stack, t.Name.Local)
 			switch strings.Join(stack, "/") {
+			case "domain/os":
+				fw.os.start = start
+				fw.osFirmware, _ = attr(t.Attr, "firmware")
+			case "domain/os/boot":
+				fw.boots = append(fw.boots, span{start: start})
 			case "domain/os/loader":
 				fw.hasLoader = true
-				fw.loaderStart = start
+				fw.loader.start = start
+				stateless, _ := attr(t.Attr, "stateless")
+				fw.loaderStateless = stateless == "yes"
 				text.Reset()
 			case "domain/os/nvram":
 				fw.hasNvram = true
-				fw.nvramStart, fw.nvramTagStart, fw.nvramTagEnd = start, start, end
+				fw.nvram.start = start
+				fw.nvramTag = span{start, end}
 				fw.nvramSelfClosing = strings.HasSuffix(domainXML[start:end], "/>")
 				fw.nvramAttrs = t.Copy().Attr
 				fw.nvramType, _ = attr(t.Attr, "type")
@@ -451,11 +534,16 @@ func parseDomainFirmware(domainXML string) (*domainFirmware, error) {
 			}
 		case xml.EndElement:
 			switch strings.Join(stack, "/") {
+			case "domain/os":
+				fw.os.end = end
+				fw.osCloseTag = start
+			case "domain/os/boot":
+				fw.boots[len(fw.boots)-1].end = end
 			case "domain/os/loader":
-				fw.loaderEnd = end
+				fw.loader.end = end
 				fw.loaderPath = strings.TrimSpace(text.String())
 			case "domain/os/nvram":
-				fw.nvramEnd = end
+				fw.nvram.end = end
 				if p := strings.TrimSpace(text.String()); p != "" && fw.nvramPath == "" {
 					fw.nvramPath = p
 				}
@@ -469,35 +557,40 @@ func parseDomainFirmware(domainXML string) (*domainFirmware, error) {
 }
 
 // templateForLoader picks the ovmf template that belongs to a loader the
-// ovmf package installs. A custom loader gets an error: we cannot know which
-// VARS image matches it.
-func templateForLoader(loader string, libvirtVersion uint32, probe fileProbe) (*UEFIFirmware, error) {
+// ovmf package installs, or returns ok=false for any other loader: we cannot
+// know which VARS image matches it.
+func templateForLoader(loader string, libvirtVersion uint32, probe fileProbe) (fw *UEFIFirmware, ok bool, err error) {
 	for _, secureBoot := range []bool{false, true} {
 		if loader == ovmfFileSet(secureBoot).code {
 			fw, _, err := resolveUEFIFirmware(secureBoot, libvirtVersion, probe)
-			return fw, err
+			return fw, true, err
 		}
 	}
-	return nil, uefiUnavailable(fmt.Sprintf("the VM's UEFI NVRAM template cannot be used by libvirt %s, and there is no known replacement for its custom loader %s; choose BIOS or fix the template",
-		versionOrUnknown(libvirtVersion), loader), nil)
+	return nil, false, nil
 }
 
-// planUEFIStart decides whether a defined UEFI domain can start on this host
-// and, if its NVRAM template cannot work here, returns the XML pointing at
-// one that can. It goes by the domain's own XML, not by what a new VM would
-// get, so a VM keeps working as long as its own files are there:
+// planUEFIStart decides whether a defined domain can start on this host and,
+// if its NVRAM template cannot work here, returns the XML pointing at one
+// that can. It goes by the domain's own XML, not by the VM model or by what a
+// new VM would get, so a VM keeps working as long as its own files are there:
 //
-//   - its loader must exist;
-//   - if its NVRAM file already exists, libvirt reuses it and never reads
-//     the template, so nothing else matters;
-//   - otherwise its template must exist and be in a format this libvirt can
-//     seed from; if not, it is replaced by the ovmf template that matches
-//     the loader.
+//   - a BIOS domain, firmware autoselection (<os firmware='efi'> without a
+//     loader path), a stateless loader and network-backed NVRAM are libvirt's
+//     business and pass unchanged;
+//   - the loader must exist;
+//   - if the VM's NVRAM file exists (even if we cannot read it) libvirt
+//     reuses it and never reads the template; if we cannot tell, nothing is
+//     changed;
+//   - otherwise the template must exist and be in a format this libvirt can
+//     seed from. If it is not, or there is no template, an ovmf loader gets
+//     the matching ovmf template; a custom loader with an unusable template
+//     is refused, and a custom loader without a template is left to the
+//     daemon's qemu.conf.
 //
 // On libvirt >= 10.10 templateFormat and format are made explicit and equal
 // to the template's real format; before 10.10 both are removed. Only the
 // <nvram> start tag changes; the NVRAM path and the rest stay as they are.
-func planUEFIStart(domainXML string, libvirtVersion uint32, probe fileProbe) (string, bool, error) {
+func planUEFIStart(domainXML string, libvirtVersion uint32, probe fileProbe, nvramPresence pathPresence) (string, bool, error) {
 	fw, err := parseDomainFirmware(domainXML)
 	if err != nil {
 		return domainXML, false, err
@@ -510,16 +603,10 @@ func planUEFIStart(domainXML string, libvirtVersion uint32, probe fileProbe) (st
 			"the VM's UEFI firmware is missing from this host; choose BIOS, or install the ovmf package and try again",
 			[]string{fw.loaderPath})
 	}
-	if !fw.hasNvram || (fw.nvramType != "" && fw.nvramType != "file") {
+	if fw.loaderStateless || !fw.hasNvram || (fw.nvramType != "" && fw.nvramType != "file") {
 		return domainXML, false, nil
 	}
-	if fw.nvramPath != "" {
-		if ok, _ := probe(fw.nvramPath); ok {
-			return domainXML, false, nil
-		}
-	}
-	template, ok := attr(fw.nvramAttrs, "template")
-	if !ok || template == "" {
+	if fw.nvramPath != "" && nvramPresence(fw.nvramPath) != absent {
 		return domainXML, false, nil
 	}
 	for _, a := range fw.nvramAttrs {
@@ -530,21 +617,39 @@ func planUEFIStart(domainXML string, libvirtVersion uint32, probe fileProbe) (st
 	}
 
 	var chosen *UEFIFirmware
-	if exists, format := probe(template); exists && templateUsable(format, libvirtVersion) {
+	template, hasTemplate := attr(fw.nvramAttrs, "template")
+	if exists, format := probe(template); hasTemplate && template != "" && exists && templateUsable(format, libvirtVersion) {
 		chosen = &UEFIFirmware{Loader: fw.loaderPath, NvramTemplate: template, TemplateFormat: format}
-	} else if chosen, err = templateForLoader(fw.loaderPath, libvirtVersion, probe); err != nil {
-		return domainXML, false, err
+	} else {
+		replacement, known, err := templateForLoader(fw.loaderPath, libvirtVersion, probe)
+		switch {
+		case err != nil:
+			return domainXML, false, err
+		case known:
+			chosen = replacement
+		case !hasTemplate || template == "":
+			return domainXML, false, nil
+		default:
+			return domainXML, false, uefiUnavailable(fmt.Sprintf(
+				"the VM's UEFI NVRAM template %s cannot be used by libvirt %s, and there is no known replacement for its custom loader %s; choose BIOS or fix the template",
+				template, versionOrUnknown(libvirtVersion), fw.loaderPath), nil)
+		}
 	}
 
-	attrs := make([]xml.Attr, 0, len(fw.nvramAttrs)+2)
+	attrs := make([]xml.Attr, 0, len(fw.nvramAttrs)+3)
+	templateSet := false
 	for _, a := range fw.nvramAttrs {
 		switch a.Name.Local {
 		case "templateFormat", "format":
 			continue
 		case "template":
 			a.Value = chosen.NvramTemplate
+			templateSet = true
 		}
 		attrs = append(attrs, a)
+	}
+	if !templateSet {
+		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: "template"}, Value: chosen.NvramTemplate})
 	}
 	attrs = append(attrs, nvramFormatAttrs(chosen.TemplateFormat, libvirtVersion)...)
 
@@ -552,7 +657,7 @@ func planUEFIStart(domainXML string, libvirtVersion uint32, probe fileProbe) (st
 		return domainXML, false, nil
 	}
 	newTag := renderStartTag("nvram", attrs, fw.nvramSelfClosing)
-	return domainXML[:fw.nvramTagStart] + newTag + domainXML[fw.nvramTagEnd:], true, nil
+	return domainXML[:fw.nvramTag.start] + newTag + domainXML[fw.nvramTag.end:], true, nil
 }
 
 func sameAttrs(a, b []xml.Attr) bool {
@@ -567,24 +672,37 @@ func sameAttrs(a, b []xml.Attr) bool {
 	return true
 }
 
-// existingUEFIFirmwareXML returns the <loader> and <nvram> elements of a
-// defined domain, verbatim, so that regenerating its XML (for a settings
-// change or the switch to disk boot) keeps the VM's own loader, NVRAM file,
-// template and formats instead of re-picking them. It returns "" when the
-// domain has no loader (a BIOS domain).
-func existingUEFIFirmwareXML(domainXML string) (string, error) {
+// existingUEFIOSSection returns the <os> element of an already-defined UEFI
+// domain with only its boot order replaced, so that regenerating its XML
+// (a settings change, or the switch to disk boot after install) keeps
+// everything firmware-related as it is: loader, NVRAM file, template and
+// formats, firmware autoselection and its features. It returns "" when the
+// domain is not UEFI.
+func existingUEFIOSSection(domainXML, bootOrder string) (string, error) {
 	fw, err := parseDomainFirmware(domainXML)
 	if err != nil {
 		return "", err
 	}
-	if !fw.hasLoader {
+	if !fw.isUEFI() || fw.os.end == 0 {
 		return "", nil
 	}
-	out := domainXML[fw.loaderStart:fw.loaderEnd]
-	if fw.hasNvram {
-		out += "\n    " + domainXML[fw.nvramStart:fw.nvramEnd]
+
+	var b strings.Builder
+	pos := fw.os.start
+	for _, boot := range fw.boots {
+		b.WriteString(domainXML[pos:boot.start])
+		pos = boot.end
 	}
-	return out, nil
+	b.WriteString(domainXML[pos:fw.osCloseTag])
+	// Drop the blank lines the removed <boot> elements leave behind.
+	lines := strings.Split(strings.TrimRight(b.String(), " \t\n"), "\n")
+	kept := lines[:0]
+	for _, l := range lines {
+		if strings.TrimSpace(l) != "" {
+			kept = append(kept, l)
+		}
+	}
+	return strings.Join(kept, "\n") + "\n    " + bootOrder + "\n  " + domainXML[fw.osCloseTag:fw.os.end], nil
 }
 
 func inactiveDomainXML(uuid string) (*libvirt.Connect, *libvirt.Domain, string, error) {
@@ -604,24 +722,32 @@ func inactiveDomainXML(uuid string) (*libvirt.Connect, *libvirt.Domain, string, 
 	return conn, domain, xmlDesc, nil
 }
 
-// CheckUEFIDomainStartable is the read-only half of PrepareUEFIDomainForStart:
-// it reports whether a defined UEFI domain could start here (possibly after
-// its template is fixed) without changing anything.
-func CheckUEFIDomainStartable(uuid string) error {
+// CheckDomainStartable is the read-only half of PrepareDomainForStart: it
+// reports whether a defined domain could start here (possibly after its
+// NVRAM template is fixed) without changing anything.
+func CheckDomainStartable(uuid string) error {
+	if !isLocalLibvirt() {
+		return nil
+	}
 	conn, domain, xmlDesc, err := inactiveDomainXML(uuid)
 	if err != nil {
 		return err
 	}
 	defer domain.Free()
-	_, _, err = planUEFIStart(xmlDesc, connLibvirtVersion(conn), probeFile)
+	_, _, err = planUEFIStart(xmlDesc, connLibvirtVersion(conn), probeFile, statPresence)
 	return err
 }
 
-// PrepareUEFIDomainForStart checks that a defined UEFI domain can start on
-// this host and, if its NVRAM template cannot work here, points it at one
-// that can (see planUEFIStart). It returns a *common.VMError with code
-// UEFI_FIRMWARE_UNAVAILABLE when the VM's firmware is missing.
-func PrepareUEFIDomainForStart(uuid string) error {
+// PrepareDomainForStart checks that a defined domain's UEFI firmware (if
+// any) is usable on this host and, if its NVRAM template cannot work here,
+// points it at one that can (see planUEFIStart). It returns a
+// *common.VMError with code UEFI_FIRMWARE_UNAVAILABLE when the VM's firmware
+// is missing. BIOS domains pass unchanged. With a remote libvirt it does
+// nothing: local files say nothing about the remote host.
+func PrepareDomainForStart(uuid string) error {
+	if !isLocalLibvirt() {
+		return nil
+	}
 	conn, domain, xmlDesc, err := inactiveDomainXML(uuid)
 	if err != nil {
 		return err
@@ -629,7 +755,7 @@ func PrepareUEFIDomainForStart(uuid string) error {
 	defer domain.Free()
 
 	version := connLibvirtVersion(conn)
-	newXML, changed, err := planUEFIStart(xmlDesc, version, probeFile)
+	newXML, changed, err := planUEFIStart(xmlDesc, version, probeFile, statPresence)
 	if err != nil || !changed {
 		return err
 	}

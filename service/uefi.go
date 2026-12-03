@@ -5,16 +5,17 @@ import (
 
 	"github.com/NimoTech/NimoOS-KVM/common"
 	"github.com/NimoTech/NimoOS-KVM/internal/libvirt"
+	"github.com/NimoTech/NimoOS-KVM/model"
 )
 
-// libvirt operations the VM service uses around UEFI, as variables so tests
-// can run the service without libvirt or OVMF.
+// libvirt operations the VM service uses around firmware and domain
+// changes, as variables so tests can run the service without libvirt or OVMF.
 var (
-	checkUEFIFirmware         = libvirt.CheckUEFIFirmware
-	checkUEFIDomainStartable  = libvirt.CheckUEFIDomainStartable
-	prepareUEFIDomainForStart = libvirt.PrepareUEFIDomainForStart
-	reconfigureDomain         = libvirt.ReconfigureDomain
-	startDomainByUUID         = libvirt.StartDomainByUUID
+	checkUEFIFirmware     = libvirt.CheckUEFIFirmware
+	checkDomainStartable  = libvirt.CheckDomainStartable
+	prepareDomainForStart = libvirt.PrepareDomainForStart
+	reconfigureDomain     = libvirt.ReconfigureDomain
+	startDomainByUUID     = libvirt.StartDomainByUUID
 )
 
 // isUEFIUnavailable reports whether err is (or wraps) the
@@ -23,4 +24,49 @@ var (
 func isUEFIUnavailable(err error) bool {
 	var vmErr *common.VMError
 	return errors.As(err, &vmErr) && vmErr.Code == common.ErrCodeUEFIFirmwareUnavailable
+}
+
+// TestHooks replaces the libvirt operations above, for tests in other
+// packages (the HTTP handlers). Nil fields keep the current function.
+type TestHooks struct {
+	CheckUEFIFirmware     func(osType string) error
+	CheckDomainStartable  func(uuid string) error
+	PrepareDomainForStart func(uuid string) error
+	ReconfigureDomain     func(vm *model.VM) (func() error, error)
+	StartDomainByUUID     func(uuid string) error
+}
+
+// SetTestHooks installs h and returns a function that restores the previous
+// operations. Only for tests.
+func SetTestHooks(h TestHooks) (restore func()) {
+	c, cs, p, r, st := checkUEFIFirmware, checkDomainStartable, prepareDomainForStart, reconfigureDomain, startDomainByUUID
+	if h.CheckUEFIFirmware != nil {
+		checkUEFIFirmware = h.CheckUEFIFirmware
+	}
+	if h.CheckDomainStartable != nil {
+		checkDomainStartable = h.CheckDomainStartable
+	}
+	if h.PrepareDomainForStart != nil {
+		prepareDomainForStart = h.PrepareDomainForStart
+	}
+	if h.ReconfigureDomain != nil {
+		reconfigureDomain = h.ReconfigureDomain
+	}
+	if h.StartDomainByUUID != nil {
+		startDomainByUUID = h.StartDomainByUUID
+	}
+	return func() {
+		checkUEFIFirmware, checkDomainStartable, prepareDomainForStart, reconfigureDomain, startDomainByUUID = c, cs, p, r, st
+	}
+}
+
+// NewVMServiceForTest returns a VMService holding vms that has not touched
+// libvirt or storage. Only for tests.
+func NewVMServiceForTest(vms ...model.VM) *VMService {
+	s := &VMService{vms: make(map[string]*model.VM)}
+	for i := range vms {
+		vm := vms[i]
+		s.vms[vm.ID] = &vm
+	}
+	return s
 }

@@ -1,10 +1,12 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +24,9 @@ import (
 type VMService struct {
 	vms map[string]*model.VM
 	mu  sync.Mutex
+	// saveMu serialises saveVMs, so snapshots reach disk in the order they
+	// were taken and an older one never overwrites a newer one.
+	saveMu sync.Mutex
 }
 
 func NewVMService() *VMService {
@@ -173,12 +178,20 @@ func (s *VMService) handleDomainLifecycleEvent(domainUUID string, event int, det
 			zap.String("vmID", vmID),
 			zap.String("name", name),
 		)
-		// Re-fetch the VM reference (to keep this thread-safe)
+		// Reconfigure from a copy taken, and under the same lock as, UpdateVM
+		// and StartVM, so neither can interleave with this redefinition.
 		s.mu.Lock()
-		vmCopy := vm // vm is still valid, pointing to the map entry
+		current, ok := s.vms[vmID]
+		var err error
+		if !ok || current.State != "stopped" || !current.BootFromDisk {
+			err = fmt.Errorf("VM changed before the boot order could be switched")
+		} else {
+			vmCopy := *current
+			_, err = reconfigureDomain(&vmCopy)
+		}
 		s.mu.Unlock()
 
-		if err := libvirt.ReconfigureDomain(vmCopy); err != nil {
+		if err != nil {
 			logger.Error("Failed to update boot order to disk", zap.String("vmID", vmID), zap.Error(err))
 		} else {
 			// Save again to make sure the updated BootFromDisk value is persisted
@@ -235,8 +248,24 @@ func (s *VMService) AddVM(vm *model.VM) {
 	s.vms[vm.ID] = vm
 }
 
+// saveVMsLocked is saveVMs for callers that already hold s.mu (lock order:
+// s.mu, then saveMu).
+func (s *VMService) saveVMsLocked() error {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	vms := make([]model.VM, 0, len(s.vms))
+	for _, vm := range s.vms {
+		vms = append(vms, *vm)
+	}
+	return storage.SaveVMs(vms)
+}
+
 func (s *VMService) saveVMs() error {
+	// Lock order is always s.mu, then saveMu. saveMu is taken before s.mu is
+	// released, so the snapshot taken here is written before any later one.
 	s.mu.Lock()
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	vms := make([]model.VM, 0)
 	for _, vm := range s.vms {
 		vms = append(vms, *vm)
@@ -419,8 +448,15 @@ func (s *VMService) CreateVM(vm *model.VM) (*model.VM, error) {
 }
 
 func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
+	// libvirt rejects such names on rename, after the redefine already
+	// happened; refuse them before touching anything.
+	if strings.Contains(vm.Name, "/") {
+		return nil, common.NewVMError("INVALID_VM_NAME", "VM name cannot contain '/'", nil)
+	}
+
 	// Held until the new configuration is committed, so a start (or another
-	// update) never sees a half-applied change.
+	// update, or the automatic switch to disk boot) never sees a
+	// half-applied change.
 	s.mu.Lock()
 
 	existingVM, ok := s.vms[id]
@@ -436,12 +472,13 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 
 	// Work on a copy and commit it only once libvirt accepted it, so a
 	// refused or failed update leaves the VM exactly as it was.
-	updated := *existingVM
+	previous := *existingVM
+	updated := previous
 	applyVMUpdate(&updated, vm)
 
 	// Only a switch to UEFI needs the host's firmware; a VM that is already
 	// UEFI keeps its own loader and NVRAM (checked when it starts).
-	if updated.Firmware == "uefi" && existingVM.Firmware != "uefi" {
+	if updated.Firmware == "uefi" && previous.Firmware != "uefi" {
 		if err := checkUEFIFirmware(updated.OSType); err != nil {
 			s.mu.Unlock()
 			logger.Error("Refusing to switch VM to UEFI", zap.String("vmID", id), zap.Error(err))
@@ -449,7 +486,21 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 		}
 	}
 
-	if err := reconfigureDomain(&updated); err != nil {
+	rollback, err := reconfigureDomain(&updated)
+	if err != nil {
+		var partial *libvirt.PartialReconfigureError
+		if errors.As(err, &partial) {
+			// The domain has the new settings under its old name; keep the
+			// model in step with it rather than with what was asked.
+			updated.Name = previous.Name
+			*existingVM = updated
+			s.mu.Unlock()
+			logger.Error("Domain reconfigured but not renamed", zap.String("vmID", id), zap.Error(err))
+			if saveErr := s.saveVMs(); saveErr != nil {
+				logger.Error("Failed to save VM state", zap.String("vmID", id), zap.Error(saveErr))
+			}
+			return nil, fmt.Errorf("VM settings were applied but the rename failed: %w", err)
+		}
 		s.mu.Unlock()
 		logger.Error("Failed to reconfigure domain", zap.String("vmID", id), zap.Error(err))
 		if isUEFIUnavailable(err) {
@@ -458,13 +509,23 @@ func (s *VMService) UpdateVM(id string, vm *model.VM) (*model.VM, error) {
 		return nil, fmt.Errorf("Failed to update domain configuration")
 	}
 
-	applyVMUpdate(existingVM, vm)
-	result := *existingVM
-	s.mu.Unlock()
-
-	if err := s.saveVMs(); err != nil {
-		return nil, err
+	*existingVM = updated
+	result := updated
+	if err := s.saveVMsLocked(); err != nil {
+		// Undo both sides, so the VM stays as it was everywhere.
+		*existingVM = previous
+		if rbErr := rollback(); rbErr != nil {
+			// The domain keeps the new settings; so does the model.
+			*existingVM = updated
+			s.mu.Unlock()
+			logger.Error("Failed to save VM state and to roll back the domain", zap.String("vmID", id), zap.Error(err), zap.NamedError("rollbackError", rbErr))
+			return nil, fmt.Errorf("VM settings were applied but could not be saved: %w", err)
+		}
+		s.mu.Unlock()
+		logger.Error("Failed to save VM state; domain rolled back", zap.String("vmID", id), zap.Error(err))
+		return nil, fmt.Errorf("failed to save VM settings (nothing was changed): %w", err)
 	}
+	s.mu.Unlock()
 
 	return &result, nil
 }
@@ -546,13 +607,13 @@ func (s *VMService) StartVM(id string) error {
 		return fmt.Errorf("Cannot start VM in current state")
 	}
 
-	if vm.Firmware == "uefi" {
-		if err := prepareUEFIDomainForStart(vm.UUID); err != nil {
-			name := vm.Name
-			s.mu.Unlock()
-			logger.Error("Refusing to start UEFI VM", zap.String("vmID", id), zap.String("name", name), zap.Error(err))
-			return err
-		}
+	// Goes by the domain's own XML, so it also covers a domain whose
+	// firmware differs from the model. BIOS domains pass unchanged.
+	if err := prepareDomainForStart(vm.UUID); err != nil {
+		name := vm.Name
+		s.mu.Unlock()
+		logger.Error("Refusing to start VM", zap.String("vmID", id), zap.String("name", name), zap.Error(err))
+		return err
 	}
 
 	if err := startDomainByUUID(vm.UUID); err != nil {
@@ -616,19 +677,22 @@ func (s *VMService) RestartVM(id string) error {
 }
 
 func (s *VMService) RestartVMWithForce(id string, force bool) error {
-	// Find out before stopping whether a UEFI VM could start again, so a
+	// Find out before stopping whether the VM could start again, so a
 	// restart does not turn into a stop.
 	s.mu.Lock()
 	vm, ok := s.vms[id]
 	var uuid string
-	uefi := false
 	if ok {
-		uuid, uefi = vm.UUID, vm.Firmware == "uefi"
+		uuid = vm.UUID
 	}
 	s.mu.Unlock()
-	if uefi {
-		if err := checkUEFIDomainStartable(uuid); err != nil && isUEFIUnavailable(err) {
-			return err
+	if ok {
+		if err := checkDomainStartable(uuid); err != nil {
+			logger.Error("Not restarting VM: it could not start again", zap.String("vmID", id), zap.Error(err))
+			if isUEFIUnavailable(err) {
+				return err
+			}
+			return fmt.Errorf("Failed to restart VM: %w", err)
 		}
 	}
 

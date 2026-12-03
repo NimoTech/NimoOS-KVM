@@ -275,11 +275,12 @@ func ListSnapshots(domain *libvirt.Domain) ([]libvirt.DomainSnapshot, error) {
 	return snapshots, nil
 }
 
-// generateDomainXML renders the full domain XML for vm. For a UEFI VM,
-// existingFirmwareXML is the <loader> and <nvram> of the already-defined
-// domain (see existingUEFIFirmwareXML), kept as they are; when it is empty
-// the firmware is resolved as for a new VM.
-func generateDomainXML(vm *model.VM, existingFirmwareXML string) (string, error) {
+// generateDomainXML renders the full domain XML for vm. currentXML is the
+// inactive XML of the already-defined domain, or "" for a new one: a VM that
+// is and stays UEFI keeps its <os> element (loader, NVRAM, firmware
+// autoselection) with only the boot order replaced; any other UEFI VM gets
+// firmware resolved as for a new VM.
+func generateDomainXML(vm *model.VM, currentXML string) (string, error) {
 	xmlVM := *vm
 	if xmlVM.NetworkMode != model.NetworkModeNAT && xmlVM.NetworkMode != "" && xmlVM.NetworkInterface != "" {
 		bridgeName, err := EnsureBridgeForInterface(xmlVM.NetworkInterface)
@@ -512,14 +513,19 @@ func generateDomainXML(vm *model.VM, existingFirmwareXML string) (string, error)
 	// OS Section
 	var osSection string
 	if xmlVM.Firmware == "uefi" {
-		firmwareXML := existingFirmwareXML
-		if firmwareXML == "" {
+		if currentXML != "" {
 			var err error
-			if firmwareXML, err = NewUEFIFirmwareXML(xmlVM.OSType); err != nil {
+			if osSection, err = existingUEFIOSSection(currentXML, bootOrder); err != nil {
 				return "", err
 			}
 		}
-		osSection = buildOSSectionWithFirmware(machineType, firmwareXML, bootOrder)
+		if osSection == "" {
+			firmwareXML, err := NewUEFIFirmwareXML(xmlVM.OSType)
+			if err != nil {
+				return "", err
+			}
+			osSection = buildOSSectionWithFirmware(machineType, firmwareXML, bootOrder)
+		}
 	} else {
 		osSection = fmt.Sprintf(`<os>
     <type arch='x86_64' machine='%s'>hvm</type>
@@ -713,56 +719,114 @@ func qemuSupportsGL() bool {
 	return strings.Contains(string(out), "virtio-vga-gl")
 }
 
-func ReconfigureDomain(vm *model.VM) error {
-	conn, err := GetConnection()
+// PartialReconfigureError means the domain was redefined with the new
+// settings but could not be renamed, and putting the previous definition
+// back failed too: the domain now has the new settings under its old name.
+type PartialReconfigureError struct {
+	Err error
+}
+
+func (e *PartialReconfigureError) Error() string { return e.Err.Error() }
+func (e *PartialReconfigureError) Unwrap() error { return e.Err }
+
+// domainOps is the part of a libvirt domain ReconfigureDomain needs; tests
+// replace it.
+type domainOps interface {
+	Name() (string, error)
+	InactiveXML() (string, error)
+	Define(xml string) error
+	Rename(name string) error
+}
+
+type libvirtDomainOps struct {
+	conn   *libvirt.Connect
+	domain *libvirt.Domain
+}
+
+func (o libvirtDomainOps) Name() (string, error) { return o.domain.GetName() }
+func (o libvirtDomainOps) InactiveXML() (string, error) {
+	return o.domain.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
+}
+func (o libvirtDomainOps) Define(xml string) error {
+	d, err := o.conn.DomainDefineXML(xml)
 	if err != nil {
 		return err
+	}
+	return d.Free()
+}
+func (o libvirtDomainOps) Rename(name string) error { return o.domain.Rename(name, 0) }
+
+// ReconfigureDomain redefines vm's domain from the VM model. On success it
+// returns a rollback function that restores the previous definition (and
+// name), for callers whose own commit fails afterwards. If the rename fails
+// after the redefine, the previous definition is put back before returning;
+// if that fails too, the error is a *PartialReconfigureError.
+func ReconfigureDomain(vm *model.VM) (rollback func() error, err error) {
+	conn, err := GetConnection()
+	if err != nil {
+		return nil, err
 	}
 
 	domain, err := conn.LookupDomainByUUIDString(vm.UUID)
 	if err != nil {
-		return fmt.Errorf("failed to find domain: %w", err)
+		return nil, fmt.Errorf("failed to find domain: %w", err)
 	}
-	defer domain.Free()
-
-	origName, err := domain.GetName()
+	ops := libvirtDomainOps{conn: conn, domain: domain}
+	rollback, err = reconfigure(ops, vm, generateDomainXML)
 	if err != nil {
-		return fmt.Errorf("failed to get domain name: %w", err)
+		domain.Free()
+		return nil, err
+	}
+	return func() error {
+		defer domain.Free()
+		return rollback()
+	}, nil
+}
+
+func reconfigure(ops domainOps, vm *model.VM, generate func(*model.VM, string) (string, error)) (func() error, error) {
+	origName, err := ops.Name()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get domain name: %w", err)
+	}
+	origXML, err := ops.InactiveXML()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get domain XML: %w", err)
 	}
 
-	// A VM that stays UEFI keeps its own loader and NVRAM (file, template,
-	// formats); only a switch to UEFI picks firmware afresh.
-	var existingFirmwareXML string
-	if vm.Firmware == "uefi" {
-		currentXML, err := domain.GetXMLDesc(libvirt.DOMAIN_XML_INACTIVE)
-		if err != nil {
-			return fmt.Errorf("failed to get domain XML: %w", err)
-		}
-		if existingFirmwareXML, err = existingUEFIFirmwareXML(currentXML); err != nil {
-			return err
-		}
-	}
-
-	savedName := vm.Name
 	xmlVM := *vm
 	xmlVM.Name = origName
-	xml, err := generateDomainXML(&xmlVM, existingFirmwareXML)
+	newXML, err := generate(&xmlVM, origXML)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	_, err = conn.DomainDefineXML(xml)
-	if err != nil {
-		return fmt.Errorf("failed to redefine domain: %w", err)
+	if err := ops.Define(newXML); err != nil {
+		return nil, fmt.Errorf("failed to redefine domain: %w", err)
 	}
 
-	if savedName != origName {
-		if err := domain.Rename(savedName, 0); err != nil {
-			return fmt.Errorf("failed to rename domain: %w", err)
+	renamed := false
+	if vm.Name != origName {
+		if err := ops.Rename(vm.Name); err != nil {
+			if rbErr := ops.Define(origXML); rbErr != nil {
+				return nil, &PartialReconfigureError{Err: fmt.Errorf(
+					"failed to rename domain to %q (%v), and restoring its previous configuration failed: %w", vm.Name, err, rbErr)}
+			}
+			return nil, fmt.Errorf("failed to rename domain to %q (previous configuration restored): %w", vm.Name, err)
 		}
+		renamed = true
 	}
 
-	return nil
+	return func() error {
+		if renamed {
+			if err := ops.Rename(origName); err != nil {
+				return fmt.Errorf("failed to rename domain back to %q: %w", origName, err)
+			}
+		}
+		if err := ops.Define(origXML); err != nil {
+			return fmt.Errorf("failed to restore previous domain configuration: %w", err)
+		}
+		return nil
+	}, nil
 }
 
 func IsDomainNotFound(err error) bool {
